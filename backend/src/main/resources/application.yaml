@@ -9,19 +9,22 @@ spring:
     username: root
     password: "123456"
     driver-class-name: com.mysql.cj.jdbc.Driver
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+
+jwt:
+  secret: ${JWT_SECRET:finance-system-backend-jwt-secret-key-2026-must-be-32-bytes-minimum}
+  # 令牌有效期（秒），默认 7 天
+  expire-seconds: ${JWT_EXPIRE_SECONDS:604800}
 
 mybatis-plus:
   configuration:
     # 下划线转驼峰
     map-underscore-to-camel-case: true
-    # 打印 SQL 日志
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
   global-config:
     db-config:
       # 主键自增
       id-type: auto
   mapper-locations: classpath*:mapper/**/*.xml
-  # 打印 SQL 日志
-  logging:
-    level:
-      com.finance.backend.mapper: debug
