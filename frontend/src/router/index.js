@@ -16,7 +16,7 @@ const routes = [
       { path: 'categories', name: 'Categories', component: () => import('../views/Categories.vue'), meta: { title: '分类管理' } },
       { path: 'budgets', name: 'Budgets', component: () => import('../views/Budgets.vue'), meta: { title: '预算管理' } },
       { path: 'statistics', name: 'Statistics', component: () => import('../views/Statistics.vue'), meta: { title: '统计分析' } },
-      { path: 'ai', name: 'Ai', component: () => import('../views/Ai.vue'), meta: { title: 'AI 智能记账' } },
+      { path: 'ai', name: 'Ai', component: () => import('../views/Ai.vue'), meta: { title: 'AI 智能助手' } },
       { path: 'profile', name: 'Profile', component: () => import('../views/Profile.vue'), meta: { title: '个人中心' } },
       { path: 'admin', name: 'Admin', component: () => import('../views/Admin.vue'), meta: { title: '系统管理', admin: true } },
     ],

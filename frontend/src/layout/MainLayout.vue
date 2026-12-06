@@ -59,7 +59,7 @@
 <script setup>
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
-import { ArrowDown, ArrowRight, CollectionTag, DataAnalysis, Grid, Money, Notebook, Setting, Tickets, User, Wallet } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowRight, CollectionTag, DataAnalysis, Grid, MagicStick, Money, Notebook, Setting, Tickets, User, Wallet } from '@element-plus/icons-vue'
 import ThemeSwitcher from '../components/ThemeSwitcher.vue'
 import { useUserStore } from '../stores/user'
 import { demoMode } from '../utils/request'
@@ -78,6 +78,7 @@ const groups = [
     { path: '/categories', title: '分类管理', icon: CollectionTag },
     { path: '/budgets', title: '预算管理', icon: Money },
     { path: '/statistics', title: '统计分析', icon: DataAnalysis },
+    { path: '/ai', title: 'AI 智能助手', icon: MagicStick },
   ] },
 ]
 
