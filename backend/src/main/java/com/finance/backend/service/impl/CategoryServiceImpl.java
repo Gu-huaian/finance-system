@@ -12,6 +12,7 @@ import com.finance.backend.service.CategoryService;
 import com.finance.backend.vo.CategoryVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -47,7 +48,10 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     public CategoryVO create(Long userId, CategoryRequest request) {
-        if (request.getType() != 1 && request.getType() != 2) {
+        if (!StringUtils.hasText(request.getName())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "分类名称不能为空");
+        }
+        if (request.getType() == null || (request.getType() != 1 && request.getType() != 2)) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "分类类型只能为1(收入)或2(支出)");
         }
         Long count = categoryMapper.selectCount(
