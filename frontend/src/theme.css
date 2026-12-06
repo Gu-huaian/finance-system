@@ -1,0 +1,202 @@
+:root {
+  color-scheme: light;
+  --page: #f7f6fc;
+  --surface: #fff;
+  --surface-subtle: #f3f0fb;
+  --ink: #28213a;
+  --text: #4d4561;
+  --muted: #665e7b;
+  --line: #eae5f4;
+  --control-line: #dcd3ec;
+  --primary: #6b4fc4;
+  --on-primary: #fff;
+  --income: #117863;
+  --expense: #af4557;
+  --warning: #915612;
+  --asset-start: #f5efff;
+  --asset-end: #e4d8fa;
+  --asset-ink: #412d74;
+  --chart-income: #765cc9;
+  --chart-expense: #299681;
+  --chart-category-1: #765cc9;
+  --chart-category-2: #36a18d;
+  --chart-category-3: #dc9b50;
+  --chart-category-4: #7892d9;
+  --chart-category-5: #cb7196;
+  --chart-category-6: #6c9b4d;
+  --chart-category-7: #6d7891;
+}
+
+:root[data-theme="night"] {
+  color-scheme: dark;
+  --page: #131a29;
+  --surface: #1b2538;
+  --surface-subtle: #222e45;
+  --ink: #f0f4ff;
+  --text: #d3dcef;
+  --muted: #a8b5ce;
+  --line: #303c55;
+  --control-line: #43516d;
+  --primary: #a5b9ff;
+  --on-primary: #182240;
+  --income: #71d7af;
+  --expense: #ff9cae;
+  --warning: #f0c47f;
+  --asset-start: #243250;
+  --asset-end: #314566;
+  --asset-ink: #e8eeff;
+  --chart-income: #95b0ff;
+  --chart-expense: #5ddbc4;
+  --chart-category-1: #95b0ff;
+  --chart-category-2: #5ddbc4;
+  --chart-category-3: #e5af6b;
+  --chart-category-4: #c299f8;
+  --chart-category-5: #f19eae;
+  --chart-category-6: #a8cc76;
+  --chart-category-7: #7abbdc;
+}
+
+:root[data-theme="black"] {
+  color-scheme: dark;
+  --page: #000;
+  --surface: #000;
+  --surface-subtle: #121212;
+  --ink: #f8f8f8;
+  --text: #dedede;
+  --muted: #b0b0b0;
+  --line: #292929;
+  --control-line: #424242;
+  --primary: #f2f2f2;
+  --on-primary: #101010;
+  --income: #83deb6;
+  --expense: #ffa3ae;
+  --warning: #f0c47a;
+  --asset-start: #090909;
+  --asset-end: #181818;
+  --asset-ink: #fff;
+  --chart-income: #78dfb5;
+  --chart-expense: #b4a3fd;
+  --chart-category-1: #78dfb5;
+  --chart-category-2: #b4a3fd;
+  --chart-category-3: #f0b56f;
+  --chart-category-4: #77bce8;
+  --chart-category-5: #f291ba;
+  --chart-category-6: #bbcd7a;
+  --chart-category-7: #c5c5c5;
+}
+
+:root[data-theme="white"] {
+  --page: #fff;
+  --surface: #fff;
+  --surface-subtle: #f6f6f6;
+  --ink: #1c1c1c;
+  --text: #414141;
+  --muted: #616161;
+  --line: #e6e6e6;
+  --control-line: #d5d5d5;
+  --primary: #202020;
+  --on-primary: #fff;
+  --income: #157153;
+  --expense: #af4557;
+  --warning: #855411;
+  --asset-start: #fff;
+  --asset-end: #f3f3f3;
+  --asset-ink: #202020;
+  --chart-income: #333333;
+  --chart-expense: #607a9b;
+  --chart-category-1: #414141;
+  --chart-category-2: #607a9b;
+  --chart-category-3: #479684;
+  --chart-category-4: #d19b59;
+  --chart-category-5: #bb7694;
+  --chart-category-6: #849951;
+  --chart-category-7: #8579a8;
+}
+
+:root[data-theme="sand"] {
+  --page: #f8f5ee;
+  --surface: #fffdf8;
+  --surface-subtle: #f4eee4;
+  --ink: #342a22;
+  --text: #59493b;
+  --muted: #6b5948;
+  --line: #eae0d2;
+  --control-line: #ded0be;
+  --primary: #85502f;
+  --on-primary: #fff;
+  --income: #417044;
+  --expense: #aa4455;
+  --warning: #8b550d;
+  --asset-start: #f4e8d7;
+  --asset-end: #efd6bd;
+  --asset-ink: #58371f;
+  --chart-income: #a56941;
+  --chart-expense: #55887f;
+  --chart-category-1: #a56941;
+  --chart-category-2: #55887f;
+  --chart-category-3: #c8954f;
+  --chart-category-4: #7a83af;
+  --chart-category-5: #b86e83;
+  --chart-category-6: #799553;
+  --chart-category-7: #837069;
+}
+
+:root[data-theme] {
+  --accent-soft: color-mix(in srgb, var(--primary) 10%, var(--surface));
+  --accent-hover: color-mix(in srgb, var(--primary) 16%, var(--surface));
+  --income-soft: color-mix(in srgb, var(--income) 11%, var(--surface));
+  --expense-soft: color-mix(in srgb, var(--expense) 11%, var(--surface));
+  --warning-soft: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  --asset-gradient: linear-gradient(120deg, var(--asset-start), var(--asset-end));
+  --el-color-primary: var(--primary);
+  --el-color-primary-light-3: color-mix(in srgb, var(--primary) 75%, var(--surface));
+  --el-color-primary-light-5: color-mix(in srgb, var(--primary) 55%, var(--surface));
+  --el-color-primary-light-7: color-mix(in srgb, var(--primary) 32%, var(--surface));
+  --el-color-primary-light-8: var(--accent-hover);
+  --el-color-primary-light-9: var(--accent-soft);
+  --el-color-primary-dark-2: color-mix(in srgb, var(--primary) 77%, var(--ink));
+  --el-color-success: var(--income);
+  --el-color-success-light-3: color-mix(in srgb, var(--income) 75%, var(--surface));
+  --el-color-success-light-8: color-mix(in srgb, var(--income) 19%, var(--surface));
+  --el-color-success-light-9: var(--income-soft);
+  --el-color-warning: var(--warning);
+  --el-color-warning-light-3: color-mix(in srgb, var(--warning) 75%, var(--surface));
+  --el-color-warning-light-8: color-mix(in srgb, var(--warning) 20%, var(--surface));
+  --el-color-warning-light-9: var(--warning-soft);
+  --el-color-danger: var(--expense);
+  --el-color-danger-light-3: color-mix(in srgb, var(--expense) 75%, var(--surface));
+  --el-color-danger-light-8: color-mix(in srgb, var(--expense) 20%, var(--surface));
+  --el-color-danger-light-9: var(--expense-soft);
+  --el-color-error: var(--expense);
+  --el-color-info: var(--muted);
+  --el-color-info-light-8: var(--control-line);
+  --el-color-info-light-9: var(--surface-subtle);
+  --el-bg-color: var(--surface);
+  --el-bg-color-page: var(--page);
+  --el-bg-color-overlay: var(--surface);
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--text);
+  --el-text-color-secondary: var(--muted);
+  --el-text-color-placeholder: var(--muted);
+  --el-text-color-disabled: color-mix(in srgb, var(--muted) 82%, var(--surface));
+  --el-border-color: var(--control-line);
+  --el-border-color-light: var(--line);
+  --el-border-color-lighter: var(--line);
+  --el-border-color-extra-light: var(--line);
+  --el-fill-color: var(--surface-subtle);
+  --el-fill-color-light: var(--surface-subtle);
+  --el-fill-color-lighter: var(--surface-subtle);
+  --el-fill-color-extra-light: var(--surface-subtle);
+  --el-fill-color-blank: var(--surface);
+  --el-disabled-bg-color: var(--surface-subtle);
+  --el-mask-color: color-mix(in srgb, var(--surface) 80%, transparent);
+  --el-mask-color-extra-light: color-mix(in srgb, var(--surface) 35%, transparent);
+}
+
+:root[data-theme] .el-radio-button {
+  --el-radio-button-checked-text-color: var(--on-primary);
+}
+
+:root[data-theme] .el-switch.is-checked .el-switch__core .el-switch__action {
+  background: var(--on-primary);
+}
