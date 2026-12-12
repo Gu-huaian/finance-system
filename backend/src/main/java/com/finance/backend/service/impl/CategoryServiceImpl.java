@@ -47,7 +47,10 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     public CategoryVO create(Long userId, CategoryRequest request) {
-        if (request.getType() != 1 && request.getType() != 2) {
+        if (request.getName() == null || request.getName().trim().isEmpty() || request.getName().trim().length() > 20) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "分类名称不能为空且不能超过20字符");
+        }
+        if (request.getType() == null || request.getType() != 1 && request.getType() != 2) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "分类类型只能为1(收入)或2(支出)");
         }
         Long count = categoryMapper.selectCount(

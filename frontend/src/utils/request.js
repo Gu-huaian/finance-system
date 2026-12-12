@@ -2,9 +2,13 @@ import axios from 'axios'
 import { ElMessage } from 'element-plus'
 
 const TOKEN_KEY = 'finance_token'
-export const demoMode = import.meta.env.DEV && import.meta.env.VITE_API_MODE !== 'live'
+// Real API calls are the default. The in-memory demo backend is opt-in via VITE_API_MODE=mock.
+export const demoMode = import.meta.env.DEV && import.meta.env.VITE_API_MODE === 'mock'
 
-const service = axios.create({ baseURL: '/api', timeout: 10000 })
+const service = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
+  timeout: 10000,
+})
 
 service.interceptors.request.use(async (config) => {
   const token = getToken()

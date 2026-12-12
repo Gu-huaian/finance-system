@@ -76,6 +76,7 @@ public class AuthServiceImpl implements AuthService {
         vo.setId(user.getId());
         vo.setUsername(user.getUsername());
         vo.setNickname(user.getNickname());
+        vo.setRole(roleName(user.getRole()));
         vo.setToken(jwtUtil.createToken(user.getId(), user.getUsername()));
         return vo;
     }
@@ -95,6 +96,7 @@ public class AuthServiceImpl implements AuthService {
         vo.setUsername(user.getUsername());
         vo.setNickname(user.getNickname());
         vo.setAvatar(user.getAvatar());
+        vo.setRole(roleName(user.getRole()));
         vo.setToken(jwtUtil.createToken(user.getId(), user.getUsername()));
         return vo;
     }
@@ -112,6 +114,7 @@ public class AuthServiceImpl implements AuthService {
         vo.setEmail(user.getEmail());
         vo.setPhone(user.getPhone());
         vo.setAvatar(user.getAvatar());
+        vo.setRole(roleName(user.getRole()));
         vo.setCreateTime(user.getCreatedAt());
         return vo;
     }
@@ -153,5 +156,9 @@ public class AuthServiceImpl implements AuthService {
         update.setId(userId);
         update.setPassword(passwordEncoder.encode(request.getNewPassword()));
         sysUserMapper.updateById(update);
+    }
+
+    private String roleName(Integer role) {
+        return role != null && role == 2 ? "ADMIN" : "USER";
     }
 }
