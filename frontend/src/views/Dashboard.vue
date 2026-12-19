@@ -128,7 +128,7 @@ import PageHeading from '../components/PageHeading.vue'
 import { getAccounts } from '../api/accounts'
 import { getBills } from '../api/bills'
 import { getBudgetProgress } from '../api/budgets'
-import { getStatisticsSummary, getStatisticsTrend } from '../api/statistics'
+import { getStatisticsCategory, getStatisticsSummary, getStatisticsTrend } from '../api/statistics'
 import { useUserStore } from '../stores/user'
 import { categoryModes, categoryOption, categoryRankLimit, chartPalette, trendModes, trendOption } from '../utils/charts'
 import { formatMoney, localMonth, monthRange } from '../utils/finance'
@@ -193,58 +193,27 @@ async function loadMonth() {
   monthLoading.value = true
   const results = await Promise.allSettled([
     getStatisticsSummary({ month: selected }),
+    getStatisticsCategory({ month: selected, type: 2 }),
     getBills({ ...monthRange(selected), current: 1, size: 4 }),
     getBudgetProgress({ month: selected }),
   ])
   if (requestId !== latestMonth) return
-  const [totals, recent, progress] = results
-  summary.value = totals.value
-    ? {
-        income: Number(totals.value.totalIncome ?? 0),
-        expense: Number(totals.value.totalExpense ?? 0),
-        balance: Number(totals.value.balance ?? 0),
-      }
-    : null
-  const totalExpense = Number(totals.value?.totalExpense ?? 0)
-  categories.value = (totals.value?.categoryStats ?? []).map((item, index) => ({
-    categoryId: index,
-    categoryName: item.name,
-    amount: Number(item.amount ?? 0),
-    percent: totalExpense > 0 ? Number(item.amount) / totalExpense : 0,
-  }))
+  const [totals, breakdown, recent, budgets] = results
+  summary.value = totals.value ?? null
+  categories.value = breakdown.value ?? []
   bills.value = recent.value?.records ?? []
-  const budgetSummary = progress.value
-  budget.value =
-    budgetSummary && budgetSummary.totalBudget != null
-      ? {
-          used: Number(budgetSummary.usedAmount ?? 0),
-          amount: Number(budgetSummary.totalBudget),
-          progress: Number(budgetSummary.totalPercent ?? 0),
-          isOverBudget: budgetSummary.alertLevel === 'OVER',
-          warned: budgetSummary.alertLevel === 'WARN',
-        }
-      : null
+  budget.value = budgets.value?.find((item) => item.budgetType === 1) ?? null
   errors.value.month = results.some(({ status }) => status === 'rejected')
   monthLoading.value = false
-  loadTrend()
 }
 
 async function loadTrend() {
   const requestId = ++latestTrend
   trendLoading.value = true
   try {
-    // 后端按年返回 12 个月，前端切片展示所选「近 N 个月」
-    const data = await getStatisticsTrend({ year: Number(month.value.slice(0, 4)) })
-    const rows = data?.monthlyStats ?? []
-    const sliced = rows.slice(-trendMonths.value)
+    const data = await getStatisticsTrend({ months: trendMonths.value })
     if (requestId !== latestTrend) return
-    trend.value = sliced.length
-      ? {
-          months: sliced.map((item) => item.month),
-          income: sliced.map((item) => Number(item.income ?? 0)),
-          expense: sliced.map((item) => Number(item.expense ?? 0)),
-        }
-      : null
+    trend.value = data
     errors.value.trend = false
   } catch {
     if (requestId === latestTrend) errors.value.trend = true
@@ -256,6 +225,7 @@ async function loadTrend() {
 function loadAll() {
   loadAsset()
   loadMonth()
+  loadTrend()
 }
 
 onMounted(loadAll)

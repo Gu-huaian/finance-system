@@ -1,17 +1,15 @@
 package com.finance.backend.vo;
 
+import lombok.AllArgsConstructor;
 import lombok.Data;
 
 import java.util.List;
 
 @Data
+@AllArgsConstructor
 public class PageVO<T> {
 
-    private Long total;
-    private List<T> records;
+    private long total;
 
-    public PageVO(Long total, List<T> records) {
-        this.total = total;
-        this.records = records;
-    }
+    private List<T> records;
 }

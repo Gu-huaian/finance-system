@@ -1,291 +1,288 @@
 package com.finance.backend.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.finance.backend.common.BusinessException;
 import com.finance.backend.common.ResultCode;
+import com.finance.backend.dto.AiConfirmRequest;
+import com.finance.backend.dto.BillRequest;
+import com.finance.backend.entity.Account;
 import com.finance.backend.entity.AiRecord;
+import com.finance.backend.entity.Category;
+import com.finance.backend.mapper.AccountMapper;
 import com.finance.backend.mapper.AiRecordMapper;
+import com.finance.backend.mapper.CategoryMapper;
 import com.finance.backend.service.AiService;
-import com.finance.backend.service.StatService;
-import com.finance.backend.vo.AiAnalyzeVO;
-import com.finance.backend.vo.AiClassifyVO;
-import com.finance.backend.vo.AiSummaryVO;
-import com.finance.backend.vo.MonthlyStatVO;
+import com.finance.backend.service.BillService;
+import com.finance.backend.vo.AiRecordVO;
 import com.finance.backend.vo.PageVO;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.time.LocalDateTime;
-import java.util.Arrays;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
-/**
- * AI 智能记账（Mock 模式）
- * <p>识别采用关键词字典 + 金额正则的规则解析；分析/总结基于月度真实统计数据生成。
- * 后续对接真实大模型时仅需替换本类内部实现，对外契约不变。
- */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AiServiceImpl implements AiService {
 
-    private static final Pattern AMOUNT_PATTERN = Pattern.compile("(\\d+(?:\\.\\d+)?)");
-
-    /** 消费关键词 → 分类名称（命中越多置信度越高） */
-    private static final Map<String, String> KEYWORD_CATEGORY = new LinkedHashMap<>();
-
-    static {
-        // 支出类
-        KEYWORD_CATEGORY.put("星巴克", "餐饮");
-        KEYWORD_CATEGORY.put("咖啡", "餐饮");
-        KEYWORD_CATEGORY.put("奶茶", "餐饮");
-        KEYWORD_CATEGORY.put("外卖", "餐饮");
-        KEYWORD_CATEGORY.put("餐厅", "餐饮");
-        KEYWORD_CATEGORY.put("火锅", "餐饮");
-        KEYWORD_CATEGORY.put("打车", "交通");
-        KEYWORD_CATEGORY.put("滴滴", "交通");
-        KEYWORD_CATEGORY.put("地铁", "交通");
-        KEYWORD_CATEGORY.put("公交", "交通");
-        KEYWORD_CATEGORY.put("加油", "交通");
-        KEYWORD_CATEGORY.put("机票", "交通");
-        KEYWORD_CATEGORY.put("淘宝", "购物");
-        KEYWORD_CATEGORY.put("京东", "购物");
-        KEYWORD_CATEGORY.put("拼多多", "购物");
-        KEYWORD_CATEGORY.put("商城", "购物");
-        KEYWORD_CATEGORY.put("超市", "购物");
-        KEYWORD_CATEGORY.put("电影", "娱乐");
-        KEYWORD_CATEGORY.put("游戏", "娱乐");
-        KEYWORD_CATEGORY.put("KTV", "娱乐");
-        KEYWORD_CATEGORY.put("旅游", "娱乐");
-        KEYWORD_CATEGORY.put("酒店", "娱乐");
-        KEYWORD_CATEGORY.put("房租", "居住");
-        KEYWORD_CATEGORY.put("水电", "居住");
-        KEYWORD_CATEGORY.put("物业", "居住");
-        KEYWORD_CATEGORY.put("医院", "医疗");
-        KEYWORD_CATEGORY.put("挂号", "医疗");
-        KEYWORD_CATEGORY.put("药", "医疗");
-        KEYWORD_CATEGORY.put("学费", "教育");
-        KEYWORD_CATEGORY.put("培训", "教育");
-        KEYWORD_CATEGORY.put("书籍", "教育");
-        KEYWORD_CATEGORY.put("话费", "其他");
-        KEYWORD_CATEGORY.put("流量", "其他");
-        KEYWORD_CATEGORY.put("宽带", "其他");
-        // 收入类
-        KEYWORD_CATEGORY.put("工资", "工资");
-        KEYWORD_CATEGORY.put("奖金", "奖金");
-        KEYWORD_CATEGORY.put("报销", "其他");
-        KEYWORD_CATEGORY.put("分红", "理财收益");
-        KEYWORD_CATEGORY.put("利息", "理财收益");
-    }
+    private static final long SYSTEM_USER_ID = 0L;
+    private static final Pattern MONTH_DAY = Pattern.compile("(?<!\\d)(\\d{1,2})月(\\d{1,2})[日号]");
+    private static final Pattern GROUPED_AMOUNT = Pattern.compile("(?<![\\d.,])\\d{1,3}(?:,\\d{3})+(?![\\d,])");
+    private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+    private static final Pattern AMOUNT_PATTERN = Pattern.compile("(?<!\\d)(\\d+(?:\\.\\d{1,2})?)(?!\\d)");
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ISO_LOCAL_DATE;
 
     private final AiRecordMapper aiRecordMapper;
-    private final StatService statService;
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private final AccountMapper accountMapper;
+    private final CategoryMapper categoryMapper;
+    private final BillService billService;
+    private final ObjectMapper objectMapper;
 
     @Override
-    public AiAnalyzeVO analyze(Long userId, String month) {
-        validateMonth(month);
-
-        MonthlyStatVO stat = statService.monthlyStat(userId, month);
-
-        AiAnalyzeVO vo = new AiAnalyzeVO();
-        vo.setMonth(month);
-        vo.setAnalysis(buildAnalysis(month, stat));
-        vo.setUnreasonablePoints(buildUnreasonablePoints(stat));
-        vo.setSuggestions(Arrays.asList(
-                "为高频消费分类设置月度预算，超支前自动预警",
-                "对单笔大额支出（如超过当月日均支出3倍）增加签字确认流程",
-                "月末对照分类占比，将前三大分类的下月预算下调 10%~15%"
-        ));
-        return vo;
-    }
-
-    @Override
-    public AiClassifyVO classify(Long userId, String text) {
-        if (!StringUtils.hasText(text)) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "账单描述不能为空");
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> parse(Long userId, String text) {
+        if (!StringUtils.hasText(text) || text.trim().length() > 300) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "记账描述不能为空且不能超过300字符");
         }
-
-        AiClassifyVO vo = new AiClassifyVO();
-        vo.setOriginalText(text);
-
-        String lower = text.toLowerCase(Locale.ROOT);
-        String category = "其他";
-        int hits = 0;
-        for (Map.Entry<String, String> entry : KEYWORD_CATEGORY.entrySet()) {
-            if (lower.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
-                category = entry.getValue();
-                hits++;
-            }
+        String requestText = text.trim();
+        Map<String, Object> parsed = parseText(userId, requestText);
+        AiRecord record = new AiRecord();
+        record.setUserId(userId);
+        record.setRequestText(requestText);
+        record.setStatus(parsed.get("amount") == null ? 2 : 1);
+        if (parsed.get("amount") == null && !parsed.containsKey("hint")) {
+            parsed = Map.of("hint", "请补充一笔明确的金额和收支方向");
         }
-        vo.setCategoryName(category);
+        record.setParseResult(writeJson(parsed));
+        aiRecordMapper.insert(record);
 
-        Matcher matcher = AMOUNT_PATTERN.matcher(text);
-        BigDecimal amount = matcher.find() ? new BigDecimal(matcher.group(1)) : BigDecimal.ZERO;
-        vo.setAmount(amount);
-
-        double confidence;
-        confidence = hits > 0
-                ? 0.80 + ThreadLocalRandom.current().nextDouble(0.15)
-                : 0.50 + ThreadLocalRandom.current().nextDouble(0.08);
-        vo.setConfidence(BigDecimal.valueOf(confidence).setScale(2, RoundingMode.HALF_UP));
-
-        saveClassifyLog(userId, vo);
-        return vo;
-    }
-
-    @Override
-    public AiSummaryVO summary(Long userId, String month) {
-        validateMonth(month);
-
-        MonthlyStatVO stat = statService.monthlyStat(userId, month);
-
-        AiSummaryVO vo = new AiSummaryVO();
-        vo.setMonth(month);
-        vo.setSummary(buildSummary(month, stat));
-        return vo;
-    }
-
-    @Override
-    public PageVO<Map<String, Object>> pageClassifyLogs(Long userId, long pageNum, long pageSize) {
-        long total = aiRecordMapper.selectCount(
-                Wrappers.<AiRecord>lambdaQuery().eq(AiRecord::getUserId, userId));
-        long offset = Math.max(0, (pageNum - 1) * pageSize);
-        List<AiRecord> records = aiRecordMapper.selectList(
-                Wrappers.<AiRecord>lambdaQuery()
-                        .eq(AiRecord::getUserId, userId)
-                        .orderByDesc(AiRecord::getId)
-                        .last("LIMIT " + offset + ", " + pageSize));
-        List<Map<String, Object>> rows = records.stream().map(r -> {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", r.getId());
-            row.put("requestText", r.getRequestText());
-            row.put("billId", r.getBillId());
-            row.put("status", r.getStatus());
-            row.put("createdAt", r.getCreatedAt());
-            row.put("parseResult", parseJson(r.getParseResult()));
-            return row;
-        }).collect(Collectors.toList());
-        return new PageVO<>(total, rows);
-    }
-
-    // ==================== 私有方法 ====================
-
-    /** 识别结果落库（解析结果以 JSON 存储，便于后续审计） */
-    private void saveClassifyLog(Long userId, AiClassifyVO vo) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("categoryName", vo.getCategoryName());
-        result.put("amount", vo.getAmount());
-        result.put("confidence", vo.getConfidence());
-        try {
-            AiRecord record = new AiRecord();
-            record.setUserId(userId);
-            record.setRequestText(vo.getOriginalText());
-            record.setParseResult(OBJECT_MAPPER.writeValueAsString(result));
-            record.setStatus(1);
-            record.setCreatedAt(LocalDateTime.now());
-            aiRecordMapper.insert(record);
-        } catch (JsonProcessingException e) {
-            log.warn("[AI] 识别结果序列化失败: {}", e.getMessage());
-        }
+        result.put("recordId", record.getId());
+        result.put("parsed", parsed.get("amount") == null ? null : parsed);
+        result.put("needConfirm", parsed.get("amount") != null);
+        if (parsed.containsKey("hint")) result.put("hint", parsed.get("hint"));
+        return result;
     }
 
-    /** 构建消费分析文案（基于真实月度统计） */
-    private String buildAnalysis(String month, MonthlyStatVO stat) {
-        List<MonthlyStatVO.NameAmount> top = stat.getCategoryStats();
-        StringBuilder sb = new StringBuilder();
-        sb.append(month).append(" 消费结构分析：\n");
-        sb.append("本月收入 ").append(stat.getTotalIncome()).append(" 元，支出 ")
-                .append(stat.getTotalExpense()).append(" 元，结余 ")
-                .append(stat.getBalance()).append(" 元。\n");
-        if (top.isEmpty()) {
-            sb.append("本月暂无支出记录，继续保持理性消费。");
-            return sb.toString();
+    @Override
+    public PageVO<AiRecordVO> list(Long userId, int current, int size, String filter) {
+        var query = Wrappers.<AiRecord>lambdaQuery().eq(AiRecord::getUserId, userId);
+        switch (filter) {
+            case "posted" -> query.eq(AiRecord::getStatus, 3).isNotNull(AiRecord::getBillId);
+            case "draft" -> query.eq(AiRecord::getStatus, 1).isNull(AiRecord::getBillId)
+                    .like(AiRecord::getParseResult, "\"type\"");
+            case "failed" -> query.eq(AiRecord::getStatus, 2);
+            case "all" -> { }
+            default -> throw new BusinessException(ResultCode.BAD_REQUEST, "无效的记录筛选条件");
         }
-        sb.append("支出按分类排序：");
-        for (int i = 0; i < Math.min(3, top.size()); i++) {
-            MonthlyStatVO.NameAmount item = top.get(i);
-            sb.append(item.getName()).append(" ").append(item.getAmount()).append(" 元");
-            if (i < Math.min(3, top.size()) - 1) {
-                sb.append("、");
+        query.orderByDesc(AiRecord::getCreatedAt).orderByDesc(AiRecord::getId);
+        Page<AiRecord> result = aiRecordMapper.selectPage(
+                new Page<>(Math.max(1, current), Math.min(Math.max(size, 1), 50)), query);
+        return new PageVO<>(result.getTotal(), result.getRecords().stream().map(this::toVO).toList());
+    }
+
+    @Override
+    public AiRecordVO getById(Long userId, Long id) {
+        return toVO(requireRecord(userId, id));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> confirm(Long userId, Long id, AiConfirmRequest request) {
+        AiRecord record = requireRecord(userId, id);
+        if (record.getStatus() == null || record.getStatus() != 1 || !StringUtils.hasText(record.getParseResult())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "此记录无法确认入账");
+        }
+        Map<String, Object> parsed = readJson(record.getParseResult());
+        if (request != null && request.getConfirmedData() != null) parsed.putAll(request.getConfirmedData());
+        BillRequest bill = new BillRequest();
+        bill.setType(integerValue(parsed.get("type")));
+        bill.setAccountId(longValue(parsed.get("accountId")));
+        bill.setTransferAccountId(longValue(parsed.get("transferAccountId")));
+        bill.setCategoryId(longValue(parsed.get("categoryId")));
+        bill.setAmount(decimalValue(parsed.get("amount")));
+        bill.setBillTime(stringValue(parsed.get("billTime")));
+        bill.setRemark(stringValue(parsed.get("remark")));
+        var saved = billService.create(userId, bill);
+        Long billId = saved.getId();
+        // 已入账记录展示用户最终确认的账单，原始描述仍保留在 requestText。
+        var confirmed = new LinkedHashMap<String, Object>();
+        confirmed.put("type", saved.getType());
+        confirmed.put("amount", saved.getAmount());
+        confirmed.put("accountId", saved.getAccountId());
+        confirmed.put("accountName", saved.getAccountName());
+        confirmed.put("categoryId", saved.getCategoryId());
+        confirmed.put("categoryName", saved.getCategoryName());
+        confirmed.put("billTime", saved.getBillTime().toLocalDate().toString());
+        confirmed.put("remark", saved.getRemark());
+        record.setParseResult(writeJson(confirmed));
+        record.setBillId(billId);
+        record.setStatus(3);
+        aiRecordMapper.updateById(record);
+        return Map.of("billId", billId);
+    }
+
+    private Map<String, Object> parseText(Long userId, String input) {
+        String text = input;
+        if (text.contains("转账")) {
+            return Map.of("hint", "请在账单明细中选择转账，并指定转出和转入账户");
+        }
+        Matcher chineseDate = MONTH_DAY.matcher(text);
+        if (chineseDate.find()) {
+            try {
+                LocalDate date = LocalDate.of(LocalDate.now().getYear(),
+                        Integer.parseInt(chineseDate.group(1)), Integer.parseInt(chineseDate.group(2)));
+                text = chineseDate.replaceFirst(date.toString());
+            } catch (java.time.DateTimeException e) {
+                return Map.of("hint", "日期无效，请核对后重新输入");
             }
         }
-        sb.append("。\n");
-        if (stat.getTotalExpense().signum() > 0) {
-            MonthlyStatVO.NameAmount first = top.get(0);
-            BigDecimal ratio = first.getAmount().multiply(new BigDecimal("100"))
-                    .divide(stat.getTotalExpense(), 1, RoundingMode.HALF_UP);
-            sb.append("其中 ").append(first.getName()).append(" 占比约 ").append(ratio)
-                    .append("%，为最大支出项。");
+        String withoutDates = DATE_PATTERN.matcher(text).replaceAll(" ");
+        withoutDates = GROUPED_AMOUNT.matcher(withoutDates).replaceAll(m -> m.group().replace(",", ""));
+        Matcher matcher = AMOUNT_PATTERN.matcher(withoutDates);
+        BigDecimal amount = null;
+        if (matcher.find()) {
+            try {
+                amount = new BigDecimal(matcher.group(1));
+                if (matcher.find()) amount = null;
+            } catch (NumberFormatException ignored) {
+                amount = null;
+            }
         }
-        return sb.toString();
+
+        boolean income = text.matches(".*(工资|薪水|奖金|兼职|到账|收入|收到|收款|退款|报销).*" );
+        int type = income ? 1 : 2;
+        List<Category> categories = categoryMapper.selectList(Wrappers.<Category>lambdaQuery()
+                .and(query -> query.eq(Category::getUserId, userId).or().eq(Category::getUserId, SYSTEM_USER_ID))
+                .eq(Category::getType, type).eq(Category::getStatus, 1)
+                .orderByAsc(Category::getSortOrder, Category::getId));
+        Category category = categories.stream().filter(item -> StringUtils.hasText(item.getName()) && input.contains(item.getName()))
+                .findFirst().orElseGet(() -> inferCategory(categories, input, income));
+
+        List<Account> accounts = accountMapper.selectList(Wrappers.<Account>lambdaQuery()
+                .eq(Account::getUserId, userId).eq(Account::getStatus, 1).orderByAsc(Account::getId));
+        List<Account> matches = accounts.stream().filter(account -> accountMatches(account, input)).toList();
+        Account account = matches.size() == 1 ? matches.get(0) : accounts.size() == 1 && matches.isEmpty() ? accounts.get(0) : null;
+
+        LocalDate billDate = LocalDate.now();
+        Matcher dateMatcher = DATE_PATTERN.matcher(text);
+        if (dateMatcher.find()) {
+            try {
+                billDate = LocalDate.parse(dateMatcher.group(), DATE);
+            } catch (RuntimeException ignored) {
+                return Map.of("hint", "日期无效，请核对后重新输入");
+            }
+        } else if (text.contains("前天")) {
+            billDate = billDate.minusDays(2);
+        } else if (text.contains("昨天")) {
+            billDate = billDate.minusDays(1);
+        }
+
+        Map<String, Object> parsed = new LinkedHashMap<>();
+        parsed.put("type", type);
+        parsed.put("amount", amount);
+        parsed.put("accountId", account == null ? null : account.getId());
+        parsed.put("accountName", account == null ? null : account.getName());
+        parsed.put("categoryId", category == null ? null : category.getId());
+        parsed.put("categoryName", category == null ? null : category.getName());
+        parsed.put("billTime", billDate.format(DATE));
+        return parsed;
     }
 
-    /** 不合理消费点（基于统计自动识别） */
-    private List<String> buildUnreasonablePoints(MonthlyStatVO stat) {
-        if (stat.getCategoryStats() == null || stat.getCategoryStats().isEmpty()) {
-            return Arrays.asList("本月暂无支出，无需优化");
+    private Category inferCategory(List<Category> categories, String text, boolean income) {
+        Map<String, List<String>> keywords = Map.of(
+                "餐饮", List.of("饭", "餐", "午饭", "午餐", "早餐", "晚餐", "咖啡", "奶茶"),
+                "交通", List.of("地铁", "公交", "打车", "交通", "车费"),
+                "购物", List.of("衣服", "超市", "购物", "淘宝", "京东"),
+                "居住", List.of("房租", "物业", "水电"),
+                "娱乐", List.of("电影", "游戏", "娱乐"),
+                "工资", List.of("工资", "薪水"),
+                "奖金", List.of("奖金"),
+                "兼职", List.of("兼职", "稿费"),
+                "理财收益", List.of("分红", "利息", "理财")
+        );
+        for (Map.Entry<String, List<String>> entry : keywords.entrySet()) {
+            if ((income && List.of("工资", "奖金", "兼职", "理财收益").contains(entry.getKey()))
+                    || (!income && !List.of("工资", "奖金", "兼职", "理财收益").contains(entry.getKey()))) {
+                if (entry.getValue().stream().anyMatch(text::contains)) {
+                    Category category = categories.stream().filter(item -> item.getName().equals(entry.getKey())).findFirst().orElse(null);
+                    if (category != null) return category;
+                }
+            }
         }
-        List<String> points = new java.util.ArrayList<>();
-        MonthlyStatVO.NameAmount first = stat.getCategoryStats().get(0);
-        BigDecimal ratio = stat.getTotalExpense().signum() > 0
-                ? first.getAmount().multiply(new BigDecimal("100"))
-                        .divide(stat.getTotalExpense(), 1, RoundingMode.HALF_UP)
-                : BigDecimal.ZERO;
-        points.add(first.getName() + " 支出占比约 " + ratio + "%，为消费榜首，建议关注");
-        if (stat.getBalance().signum() < 0) {
-            points.add("本月支出超出收入，处于透支状态，需控制消费节奏");
-        }
-        return points;
+        return categories.stream().filter(item -> item.getName().equals(income ? "其他" : "其他"))
+                .findFirst().orElse(categories.isEmpty() ? null : categories.get(categories.size() - 1));
     }
 
-    /** 构建月度总结文案（基于真实月度统计） */
-    private String buildSummary(String month, MonthlyStatVO stat) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(month).append(" 月度账单总结\n");
-        sb.append("💰 本月收入 ").append(stat.getTotalIncome()).append(" 元，支出 ")
-                .append(stat.getTotalExpense()).append(" 元，结余 ")
-                .append(stat.getBalance()).append(" 元。\n");
-        if (stat.getCategoryStats() != null && !stat.getCategoryStats().isEmpty()) {
-            MonthlyStatVO.NameAmount first = stat.getCategoryStats().get(0);
-            sb.append("🍜 主要支出为 ").append(first.getName()).append("（")
-                    .append(first.getAmount()).append(" 元），注意控制该方向的消费频次哦～\n");
-        }
-        sb.append("💡 理财建议：坚持记账，下月预留 10% 应急资金，量入为出。");
-        return sb.toString();
+    private boolean accountMatches(Account account, String text) {
+        if (StringUtils.hasText(account.getName()) && text.contains(account.getName())) return true;
+        return switch (account.getType() == null ? 0 : account.getType()) {
+            case 1 -> text.contains("现金");
+            case 3 -> text.contains("支付宝");
+            case 4 -> text.contains("微信");
+            default -> false;
+        };
     }
 
-    /** 月份格式校验：yyyy-MM */
-    private void validateMonth(String month) {
-        if (!StringUtils.hasText(month) || !month.matches("^\\d{4}-(0[1-9]|1[0-2])$")) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "月份格式必须为 yyyy-MM");
-        }
+    private AiRecord requireRecord(Long userId, Long id) {
+        AiRecord record = aiRecordMapper.selectOne(Wrappers.<AiRecord>lambdaQuery()
+                .eq(AiRecord::getId, id).eq(AiRecord::getUserId, userId));
+        if (record == null) throw new BusinessException(ResultCode.NOT_FOUND, "AI记录不存在");
+        return record;
     }
 
-    /** 安全解析 JSON 字符串 */
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> parseJson(String json) {
-        if (!StringUtils.hasText(json)) {
-            return Map.of();
-        }
+    private AiRecordVO toVO(AiRecord record) {
+        AiRecordVO vo = new AiRecordVO();
+        vo.setId(record.getId());
+        vo.setUserId(record.getUserId());
+        vo.setRequestText(record.getRequestText());
+        vo.setParseResult(record.getParseResult());
+        vo.setBillId(record.getBillId());
+        vo.setStatus(record.getStatus());
+        vo.setCreateTime(record.getCreatedAt());
+        return vo;
+    }
+
+    private String writeJson(Map<String, Object> data) {
         try {
-            return OBJECT_MAPPER.readValue(json, Map.class);
-        } catch (JsonProcessingException e) {
-            log.warn("[AI] 解析历史记录失败: {}", e.getMessage());
-            return Map.of();
+            return objectMapper.writeValueAsString(data);
+        } catch (Exception e) {
+            throw new BusinessException(ResultCode.SERVER_ERROR, "AI解析结果保存失败");
         }
+    }
+
+    private Map<String, Object> readJson(String json) {
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            throw new BusinessException(ResultCode.SERVER_ERROR, "AI解析记录格式错误");
+        }
+    }
+
+    private Integer integerValue(Object value) {
+        return value == null ? null : new BigDecimal(value.toString()).intValueExact();
+    }
+
+    private Long longValue(Object value) {
+        return value == null ? null : new BigDecimal(value.toString()).longValueExact();
+    }
+
+    private BigDecimal decimalValue(Object value) {
+        return value == null ? null : new BigDecimal(value.toString());
+    }
+
+    private String stringValue(Object value) {
+        return value == null ? null : value.toString();
     }
 }

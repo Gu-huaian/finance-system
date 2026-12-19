@@ -1,3 +1,5 @@
+-- 仅用于初始化本地项目库。重复执行保留同名分类、账号和现有流水，不迁移旧表结构。
+SET NAMES utf8mb4;
 -- =============================================
 -- 个人记账理财系统 数据库初始化脚本（MySQL 8.x）
 -- 数据库：finance_db    字符集：utf8mb4
@@ -7,8 +9,7 @@ CREATE DATABASE IF NOT EXISTS finance_db DEFAULT CHARACTER SET utf8mb4 COLLATE u
 USE finance_db;
 
 -- 1. 系统用户表
-DROP TABLE IF EXISTS sys_user;
-CREATE TABLE sys_user (
+CREATE TABLE IF NOT EXISTS sys_user (
     id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '用户主键ID',
     username    VARCHAR(50)  NOT NULL                COMMENT '登录用户名，全局唯一',
     password    VARCHAR(100) NOT NULL                COMMENT 'BCrypt加密密码',
@@ -25,8 +26,7 @@ CREATE TABLE sys_user (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户表';
 
 -- 2. 收支分类表
-DROP TABLE IF EXISTS category;
-CREATE TABLE category (
+CREATE TABLE IF NOT EXISTS category (
     id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '分类主键ID',
     user_id     BIGINT       NOT NULL                COMMENT '所属用户ID，0表示系统预设',
     name        VARCHAR(50)  NOT NULL                COMMENT '分类名称',
@@ -42,8 +42,7 @@ CREATE TABLE category (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='收支分类表';
 
 -- 3. 资金账户表
-DROP TABLE IF EXISTS account;
-CREATE TABLE account (
+CREATE TABLE IF NOT EXISTS account (
     id              BIGINT        NOT NULL AUTO_INCREMENT COMMENT '账户主键ID',
     user_id         BIGINT        NOT NULL                COMMENT '所属用户ID',
     name            VARCHAR(50)   NOT NULL                COMMENT '账户名称',
@@ -52,7 +51,7 @@ CREATE TABLE account (
     balance         DECIMAL(12,2) NOT NULL DEFAULT 0.00   COMMENT '当前余额',
     currency        VARCHAR(10)   NOT NULL DEFAULT 'CNY'  COMMENT '币种',
     remark          VARCHAR(255)  DEFAULT NULL            COMMENT '备注',
-    status          TINYINT       NOT NULL DEFAULT 1      COMMENT '状态：1-启用，0-停用',
+    status          TINYINT       NOT NULL DEFAULT 1      COMMENT '状态：1-启用，0-停用，2-已删除',
     created_at      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updated_at      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (id),
@@ -60,8 +59,7 @@ CREATE TABLE account (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='资金账户表';
 
 -- 4. 账单流水表
-DROP TABLE IF EXISTS bill;
-CREATE TABLE bill (
+CREATE TABLE IF NOT EXISTS bill (
     id                  BIGINT        NOT NULL AUTO_INCREMENT COMMENT '账单主键ID',
     user_id             BIGINT        NOT NULL                COMMENT '所属用户ID',
     account_id          BIGINT        NOT NULL                COMMENT '发生账户ID，转账时为转出账户',
@@ -83,8 +81,7 @@ CREATE TABLE bill (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='账单流水表';
 
 -- 5. 预算表
-DROP TABLE IF EXISTS budget;
-CREATE TABLE budget (
+CREATE TABLE IF NOT EXISTS budget (
     id             BIGINT        NOT NULL AUTO_INCREMENT COMMENT '预算主键ID',
     user_id        BIGINT        NOT NULL                COMMENT '所属用户ID',
     category_id    BIGINT        DEFAULT NULL            COMMENT '关联分类ID，为空表示总预算',
@@ -102,8 +99,7 @@ CREATE TABLE budget (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预算表';
 
 -- 6. AI 记账记录表
-DROP TABLE IF EXISTS ai_record;
-CREATE TABLE ai_record (
+CREATE TABLE IF NOT EXISTS ai_record (
     id           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '记录主键ID',
     user_id      BIGINT       NOT NULL                COMMENT '所属用户ID',
     request_text TEXT         NOT NULL                COMMENT '用户输入的原始文本',
@@ -131,10 +127,12 @@ INSERT INTO category (user_id, name, type, sort_order) VALUES
 (0, '奖金', 1, 2),
 (0, '兼职', 1, 3),
 (0, '理财收益', 1, 4),
-(0, '其他', 1, 5);
+(0, '其他', 1, 5)
+ON DUPLICATE KEY UPDATE id = id;
 
 -- =============================================
 -- 初始化数据：管理员账号（初始密码 123456，BCrypt 加密）
 -- =============================================
 INSERT INTO sys_user (username, password, nickname, role)
-VALUES ('admin', '$2a$10$bFQg9Cuv/iVoweMBzcEj0eId.w6lZxTHvA60OxY.cXsh4JFto/wI2', '系统管理员', 2);
+VALUES ('admin', '$2a$10$bFQg9Cuv/iVoweMBzcEj0eId.w6lZxTHvA60OxY.cXsh4JFto/wI2', '系统管理员', 2)
+ON DUPLICATE KEY UPDATE id = id;

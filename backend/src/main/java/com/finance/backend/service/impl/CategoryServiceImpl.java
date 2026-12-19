@@ -5,6 +5,8 @@ import com.finance.backend.common.BusinessException;
 import com.finance.backend.common.ResultCode;
 import com.finance.backend.dto.CategoryRequest;
 import com.finance.backend.entity.Bill;
+import com.finance.backend.entity.Budget;
+import com.finance.backend.mapper.BudgetMapper;
 import com.finance.backend.entity.Category;
 import com.finance.backend.mapper.BillMapper;
 import com.finance.backend.mapper.CategoryMapper;
@@ -12,7 +14,6 @@ import com.finance.backend.service.CategoryService;
 import com.finance.backend.vo.CategoryVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -25,6 +26,7 @@ public class CategoryServiceImpl implements CategoryService {
 
     private final CategoryMapper categoryMapper;
     private final BillMapper billMapper;
+    private final BudgetMapper budgetMapper;
 
     @Override
     public List<CategoryVO> list(Long userId, Integer type) {
@@ -48,10 +50,10 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     public CategoryVO create(Long userId, CategoryRequest request) {
-        if (!StringUtils.hasText(request.getName())) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "分类名称不能为空");
+        if (request.getName() == null || request.getName().trim().isEmpty() || request.getName().trim().length() > 20) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "分类名称不能为空且不能超过20字符");
         }
-        if (request.getType() == null || (request.getType() != 1 && request.getType() != 2)) {
+        if (request.getType() == null || request.getType() != 1 && request.getType() != 2) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "分类类型只能为1(收入)或2(支出)");
         }
         Long count = categoryMapper.selectCount(
@@ -79,6 +81,9 @@ public class CategoryServiceImpl implements CategoryService {
         Category category = requireOwnCategory(userId, id);
         String newName = request.getName() == null ? category.getName() : request.getName().trim();
         Integer newType = request.getType() == null ? category.getType() : request.getType();
+        if (!category.getType().equals(newType)) {
+            requireUnused(id);
+        }
         if (newType != 1 && newType != 2) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "分类类型只能为1(收入)或2(支出)");
         }
@@ -104,12 +109,19 @@ public class CategoryServiceImpl implements CategoryService {
     @Override
     public void delete(Long userId, Long id) {
         Category category = requireOwnCategory(userId, id);
+        requireUnused(id);
+        categoryMapper.deleteById(category.getId());
+    }
+
+    private void requireUnused(Long id) {
         Long billCount = billMapper.selectCount(
                 Wrappers.<Bill>lambdaQuery().eq(Bill::getCategoryId, id));
         if (billCount != null && billCount > 0) {
-            throw new BusinessException(ResultCode.CONFLICT, "该分类下存在账单，无法删除");
+            throw new BusinessException(ResultCode.CONFLICT, "该分类下存在账单，无法删除或变更类型");
         }
-        categoryMapper.deleteById(category.getId());
+        if (budgetMapper.selectCount(Wrappers.<Budget>lambdaQuery().eq(Budget::getCategoryId, id)) > 0) {
+            throw new BusinessException(ResultCode.CONFLICT, "该分类存在关联预算，请先删除预算");
+        }
     }
 
     private Category requireVisibleCategory(Long userId, Long id) {

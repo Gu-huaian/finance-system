@@ -2,16 +2,15 @@ package com.finance.backend.controller;
 
 import com.finance.backend.common.Result;
 import com.finance.backend.common.UserContext;
-import com.finance.backend.dto.AiAnalyzeRequest;
-import com.finance.backend.dto.AiClassifyRequest;
-import com.finance.backend.dto.AiSummaryRequest;
+import com.finance.backend.dto.AiConfirmRequest;
+import com.finance.backend.dto.AiParseRequest;
 import com.finance.backend.service.AiService;
-import com.finance.backend.vo.AiAnalyzeVO;
-import com.finance.backend.vo.AiClassifyVO;
-import com.finance.backend.vo.AiSummaryVO;
+import com.finance.backend.vo.AiRecordVO;
 import com.finance.backend.vo.PageVO;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -27,26 +26,26 @@ public class AiController {
 
     private final AiService aiService;
 
-    @PostMapping("/analyze")
-    public Result<AiAnalyzeVO> analyze(@RequestBody AiAnalyzeRequest request) {
-        return Result.success(aiService.analyze(UserContext.getUserId(), request.getMonth()));
+    @PostMapping("/parse")
+    public Result<Map<String, Object>> parse(@Valid @RequestBody AiParseRequest request) {
+        return Result.success(aiService.parse(UserContext.getUserId(), request.getText()));
     }
 
-    @PostMapping("/classify")
-    public Result<AiClassifyVO> classify(@RequestBody AiClassifyRequest request) {
-        Long userId = request.getUserId() != null ? request.getUserId() : UserContext.getUserId();
-        return Result.success(aiService.classify(userId, request.getText()));
+    @GetMapping("/records")
+    public Result<PageVO<AiRecordVO>> list(@RequestParam(defaultValue = "1") int current,
+                                            @RequestParam(defaultValue = "10") int size,
+                                            @RequestParam(defaultValue = "all") String filter) {
+        return Result.success(aiService.list(UserContext.getUserId(), current, size, filter));
     }
 
-    @PostMapping("/summary")
-    public Result<AiSummaryVO> summary(@RequestBody AiSummaryRequest request) {
-        return Result.success(aiService.summary(UserContext.getUserId(), request.getMonth()));
+    @GetMapping("/records/{id}")
+    public Result<AiRecordVO> getById(@PathVariable("id") Long id) {
+        return Result.success(aiService.getById(UserContext.getUserId(), id));
     }
 
-    @GetMapping("/classify/page")
-    public Result<PageVO<Map<String, Object>>> pageClassifyLogs(
-            @RequestParam(name = "pageNum", defaultValue = "1") long pageNum,
-            @RequestParam(name = "pageSize", defaultValue = "10") long pageSize) {
-        return Result.success(aiService.pageClassifyLogs(UserContext.getUserId(), pageNum, pageSize));
+    @PostMapping("/records/{id}/confirm")
+    public Result<Map<String, Object>> confirm(@PathVariable("id") Long id,
+                                                @RequestBody(required = false) AiConfirmRequest request) {
+        return Result.success(aiService.confirm(UserContext.getUserId(), id, request));
     }
 }

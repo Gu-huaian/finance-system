@@ -1,5 +1,7 @@
 package com.finance.backend.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
@@ -20,8 +22,10 @@ public class Bill {
 
     private Long accountId;
 
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long transferAccountId;
 
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long categoryId;
 
     private Integer type;

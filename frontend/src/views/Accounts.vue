@@ -1,6 +1,6 @@
 <template>
   <div class="accounts-page">
-    <PageHeading title="账户管理" description="查看各资金账户的余额，管理日常记账账户。">
+    <PageHeading title="账户管理" description="停用后余额仍计入总资产。删除后余额移出总资产，历史账单保留。">
       <template #actions><el-button type="primary" :icon="Plus" @click="openDialog()">新增账户</el-button></template>
     </PageHeading>
     <el-card shadow="never" class="toolbar-card">
@@ -39,17 +39,13 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" align="center">
+        <el-table-column label="操作" width="192" align="center">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
-            <el-button
-              link
-              type="danger"
-              :disabled="row.status === 0"
-              @click="handleDelete(row)"
-            >
-              删除
+            <el-button link type="primary" @click="changeStatus(row)">
+              {{ row.status === 1 ? '停用' : '重新启用' }}
             </el-button>
+            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -160,6 +156,7 @@ const form = reactive({
 const rules = {
   name: [
     { required: true, message: '请输入账户名称', trigger: 'blur' },
+    { pattern: /^(?!.*(?:[?？]{2,}|�))(?=.*[^?？\s]).+$/, message: '账户名疑似乱码，请重新输入', trigger: 'blur' },
     { min: 1, max: 20, message: '长度 1-20 个字符', trigger: 'blur' },
   ],
   type: [{ required: true, message: '请选择账户类型', trigger: 'change' }],
@@ -240,26 +237,35 @@ async function handleSubmit() {
   }
 }
 
-function handleDelete(row) {
-  ElMessageBox.confirm(
-    `确定移除账户「${row.name}」吗？有余额或关联账单的账户将被停用。`,
-    '删除确认',
-    {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
+async function changeStatus(row) {
+  const status = row.status === 1 ? 0 : 1
+  try {
+    if (!status) {
+      await ElMessageBox.confirm(
+        `停用「${row.name}」后不能用它新增账单，余额仍计入总资产，可随时重新启用。`,
+        '停用账户', { confirmButtonText: '停用', cancelButtonText: '取消' }
+      )
     }
-  )
-    .then(async () => {
-      try {
-        const result = await deleteAccount(row.id)
-        ElMessage.success(result?.status === 0 ? '账户已停用' : '账户操作成功')
-        loadAccounts()
-      } catch (e) {
-        // 文档规定：余额不为 0 或存在账单时改为停用，拦截器已弹出后端/模拟提示
-      }
-    })
-    .catch(() => {})
+    await updateAccount(row.id, { status })
+    await loadAccounts()
+    ElMessage.success(status ? '账户已启用' : '账户已停用')
+  } catch {
+    // 取消操作或请求拦截器已提示错误
+  }
+}
+
+async function handleDelete(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${row.name}」将从总资产中移除 ${formatMoney(row.balance)} ${row.currency}。历史账单保留，账户不能重新启用。确定删除吗？`,
+      '删除账户', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' }
+    )
+    await deleteAccount(row.id)
+    await loadAccounts()
+    ElMessage.success('账户已删除')
+  } catch {
+    // 取消操作或请求拦截器已提示错误
+  }
 }
 
 onMounted(loadAccounts)

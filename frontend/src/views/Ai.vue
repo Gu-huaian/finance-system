@@ -1,182 +1,207 @@
 <template>
   <div class="ai-page">
-    <PageHeading title="AI 智能助手" description="月度消费分析、一句话智能分类、月度总结，全部基于真实账单生成。" />
+    <PageHeading title="AI 智能记账" description="用一句话描述收支，核对识别出的草稿后确认入账。" />
+    <!-- AI 记账输入区 -->
+    <el-card shadow="never" class="ai-composer">
+      <div class="ai-title">
+        <span class="ai-title-icon"><el-icon><MagicStick /></el-icon></span>
+        <div>
+          <h2 class="ai-title-main">描述一笔收支</h2>
+          <div class="ai-title-sub">
+            写上金额与用途，也可注明付款账户和日期。
+          </div>
+        </div>
+      </div>
+      <div class="ai-input">
+        <el-input
+          ref="description"
+          v-model="inputText"
+          size="large"
+          placeholder="试试输入：昨天午饭花了25元，用现金付的"
+          aria-label="收支描述"
+          maxlength="300"
+          clearable
+          @keyup.enter="handleParse"
+        />
+        <el-button
+          type="primary"
+          size="large"
+          :loading="parsing"
+          :icon="MagicStick"
+          @click="handleParse"
+        >
+          智能解析
+        </el-button>
+      </div>
+      <div class="ai-examples">
+        <span class="examples-label">试试这些例子</span>
+        <button
+          v-for="ex in examples"
+          :key="ex"
+          class="example-tag"
+          type="button"
+          @click="fillExample(ex)"
+        >
+          {{ ex }}
+        </button>
+      </div>
+    </el-card>
 
-    <el-card shadow="never">
-      <el-tabs v-model="activeTab">
-        <!-- 月度分析 -->
-        <el-tab-pane label="月度分析" name="analyze">
-          <div class="tab-inner">
-            <div class="toolbar">
+    <!-- 解析结果草稿卡片 -->
+    <el-card
+      v-if="draft"
+      shadow="never"
+      class="draft-card"
+    >
+      <template #header>
+        <div class="draft-header">
+          <span>解析结果</span>
+          <el-tag size="small" type="primary">需要确认后入账</el-tag>
+        </div>
+      </template>
+      <el-form label-position="top" class="draft-form">
+        <el-row :gutter="16">
+          <el-col :xs="12" :md="8">
+            <el-form-item label="类型">
+              <el-select v-model="draft.type" style="width: 100%" @change="draft.categoryId = null">
+                <el-option :label="'支出'" :value="2" />
+                <el-option :label="'收入'" :value="1" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="12" :md="8">
+            <el-form-item label="金额">
+              <el-input-number
+                v-model="draft.amount"
+                :precision="2"
+                :min="0.01"
+                style="width: 100%"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="12" :md="8">
+            <el-form-item label="日期">
               <el-date-picker
-                v-model="analyzeMonthVal"
-                type="month"
-                value-format="YYYY-MM"
-                placeholder="选择月份"
-                aria-label="分析月份"
+                v-model="draft.billTime"
+                type="date"
+                value-format="YYYY-MM-DD"
+                style="width: 100%"
               />
-              <el-button type="primary" :loading="analyzeLoading" :disabled="!analyzeMonthVal" @click="loadAnalyze">
-                生成分析
-              </el-button>
-            </div>
-
-            <div v-if="analyzeData" class="report">
-              <div class="report-section">
-                <h4>消费分析</h4>
-                <p class="report-text">{{ analyzeData.analysis }}</p>
-              </div>
-              <div v-if="analyzeData.unreasonablePoints?.length" class="report-section">
-                <h4>不合理消费点</h4>
-                <ul class="report-list warn">
-                  <li v-for="(point, index) in analyzeData.unreasonablePoints" :key="index">{{ point }}</li>
-                </ul>
-              </div>
-              <div v-if="analyzeData.suggestions?.length" class="report-section">
-                <h4>优化建议</h4>
-                <ul class="report-list">
-                  <li v-for="(suggest, index) in analyzeData.suggestions" :key="index">{{ suggest }}</li>
-                </ul>
-              </div>
-            </div>
-            <el-empty v-else-if="!analyzeLoading" description="选择月份后生成当月消费分析" />
-          </div>
-        </el-tab-pane>
-
-        <!-- 智能分类 -->
-        <el-tab-pane label="智能分类" name="classify">
-          <div class="tab-inner">
-            <div class="ai-input">
-              <el-input
-                v-model="classifyInput"
-                placeholder="输入一句话，例如：昨天午饭花了25元"
-                maxlength="100"
-                clearable
-                aria-label="收支描述"
-                @keyup.enter="handleClassify"
-              />
-              <el-button type="primary" :loading="classifyLoading" @click="handleClassify">识别</el-button>
-            </div>
-            <div class="ai-examples">
-              <span class="examples-label">试试这些例子</span>
-              <button
-                v-for="ex in examples"
-                :key="ex"
-                class="example-tag"
-                type="button"
-                @click="classifyInput = ex"
+            </el-form-item>
+          </el-col>
+          <el-col :xs="12" :md="8">
+            <el-form-item label="账户">
+              <el-select
+                v-model="draft.accountId"
+                style="width: 100%"
               >
-                {{ ex }}
-              </button>
-            </div>
-
-            <el-descriptions
-              v-if="classifyResult"
-              class="classify-result"
-              :column="3"
-              border
-            >
-              <el-descriptions-item label="分类">
-                {{ classifyResult.categoryName }}
-              </el-descriptions-item>
-              <el-descriptions-item label="金额">
-                <template #default>
-                  <span>{{ classifyResult.amount > 0 ? '¥' + formatMoney(classifyResult.amount) : '未识别到金额' }}</span>
-                </template>
-              </el-descriptions-item>
-              <el-descriptions-item label="置信度">
-                {{ confidenceText(classifyResult.confidence) }}
-              </el-descriptions-item>
-            </el-descriptions>
-
-            <template v-if="logs.length || logTotal > 0">
-              <el-divider content-position="left">识别记录</el-divider>
-              <el-table
-                v-loading="logLoading"
-                :data="logs"
-                empty-text="暂无识别记录"
+                <el-option
+                  v-for="a in accounts"
+                  :key="a.id"
+                  :label="a.name"
+                  :value="a.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="12" :md="8">
+            <el-form-item label="分类">
+              <el-select
+                v-model="draft.categoryId"
+                style="width: 100%"
               >
-                <el-table-column label="原始描述" prop="requestText" min-width="220" show-overflow-tooltip />
-                <el-table-column label="识别分类" width="130">
-                  <template #default="{ row }">{{ parseLog(row)?.categoryName || '—' }}</template>
-                </el-table-column>
-                <el-table-column label="识别金额" width="140">
-                  <template #default="{ row }">
-                    <span v-if="parseLog(row)?.amount > 0">¥{{ formatMoney(parseLog(row).amount) }}</span>
-                    <span v-else>—</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="置信度" width="110">
-                  <template #default="{ row }">{{ confidenceText(parseLog(row)?.confidence) }}</template>
-                </el-table-column>
-                <el-table-column label="创建时间" prop="createdAt" width="170" />
-              </el-table>
-              <el-pagination
-                v-if="logTotal > pageSize"
-                class="pagination"
-                layout="total, prev, pager, next"
-                :total="logTotal"
-                :page-size="pageSize"
-                :current-page="logPage"
-                @current-change="handleLogPage"
-              />
-            </template>
-          </div>
-        </el-tab-pane>
+                <el-option
+                  v-for="c in draftOptions"
+                  :key="c.id"
+                  :label="c.name"
+                  :value="c.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :md="8">
+            <el-form-item label="备注">
+              <el-input v-model="draft.remark" placeholder="可选" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </el-form>
+      <div class="draft-actions">
+        <el-button @click="draft = null">保留草稿并关闭</el-button>
+        <el-button type="primary" :loading="confirming" @click="handleConfirm">
+          确认入账
+        </el-button>
+      </div>
+    </el-card>
 
-        <!-- 月度总结 -->
-        <el-tab-pane label="月度总结" name="summary">
-          <div class="tab-inner">
-            <div class="toolbar">
-              <el-date-picker
-                v-model="summaryMonthVal"
-                type="month"
-                value-format="YYYY-MM"
-                placeholder="选择月份"
-                aria-label="总结月份"
-              />
-              <el-button type="primary" :loading="summaryLoading" :disabled="!summaryMonthVal" @click="loadSummary">
-                生成总结
-              </el-button>
-            </div>
-            <div v-if="summaryData" class="summary-text">{{ summaryData.summary }}</div>
-            <el-empty v-else-if="!summaryLoading" description="选择月份后生成当月月度总结" />
-          </div>
-        </el-tab-pane>
-      </el-tabs>
+    <!-- AI 记录历史 -->
+    <el-card shadow="never" v-loading="listLoading">
+      <template #header>
+        <div class="history-head">
+          <strong>AI 记账记录</strong>
+          <el-radio-group v-model="filter" size="small" aria-label="记录筛选" @change="handlePageChange(1)">
+            <el-radio-button value="posted">已入账</el-radio-button>
+            <el-radio-button value="draft">草稿</el-radio-button>
+            <el-radio-button value="failed">解析失败</el-radio-button>
+            <el-radio-button value="all">全部</el-radio-button>
+          </el-radio-group>
+        </div>
+      </template>
+      <el-table :data="records" :empty-text="emptyLabel[filter]">
+        <el-table-column label="原始描述" prop="requestText" min-width="220" show-overflow-tooltip />
+        <el-table-column  :label="filter === 'posted' ? '确认结果' : '记录详情'" min-width="220">
+          <template #default="{ row }">
+            <span class="parse-result">{{ parseResultText(row) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="110" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.billId || row.isLegacy" type="success">已入账</el-tag>
+            <el-tag v-else-if="row.status === 1" type="warning">未入账草稿</el-tag>
+            <el-tag v-else-if="row.status === 2" type="info">解析失败</el-tag>
+            <el-tag v-else type="info">未关联账单</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="账单ID" width="90" align="center" prop="billId">
+          <template #default="{ row }">{{ row.billId || '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="filter !== 'posted'" label="创建时间"  prop="createTime" width="170" />
+        <el-table-column v-if="filter !== 'posted'" label="操作"  width="93" align="right">
+          <template #default="{ row }">
+            <el-button v-if="!row.billId && !row.isLegacy && row.status === 1" link type="primary" @click="resumeDraft(row)">继续编辑</el-button>
+            <el-button v-else-if="row.status === 2" link type="primary" @click="retry(row)">修改描述</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        class="pagination"
+        layout="total, sizes, prev, pager, next, jumper"
+        :page-sizes="[5, 10, 20, 50]"
+        :pager-count="5"
+        :total="total"
+        :page-size="pageSize"
+        :current-page="current"
+        @update:current-page="handlePageChange"
+        @update:page-size="handleSizeChange"
+      />
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, nextTick, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { analyzeMonth, classifyText, getClassifyLogs, summaryMonth } from '../api/ai'
+import { MagicStick } from '@element-plus/icons-vue'
+import { parseText, getAiRecords, confirmAiRecord } from '../api/ai'
+import { getAccounts, getAccountDetail } from '../api/accounts'
+import { getCategories } from '../api/categories'
 import PageHeading from '../components/PageHeading.vue'
-import { formatMoney, localMonth } from '../utils/finance'
+import { formatMoney } from '../utils/finance'
 
-const activeTab = ref('analyze')
-
-// 月度分析
-const analyzeMonthVal = ref(localMonth())
-const analyzeLoading = ref(false)
-const analyzeData = ref(null)
-
-async function loadAnalyze() {
-  if (!analyzeMonthVal.value || analyzeLoading.value) return
-  analyzeLoading.value = true
-  try {
-    analyzeData.value = await analyzeMonth({ month: analyzeMonthVal.value })
-  } catch (e) {
-    // 错误提示已由拦截器统一弹出
-  } finally {
-    analyzeLoading.value = false
-  }
-}
-
-// 智能分类
-const classifyInput = ref('')
-const classifyLoading = ref(false)
-const classifyResult = ref(null)
+const description = ref(null)
+const filter = ref('posted')
+const emptyLabel = { posted: '确认入账后，账单会出现在这里', draft: '暂无待确认的草稿', failed: '没有解析失败的记录', all: '暂无记账记录' }
+const inputText = ref('')
 const examples = [
   '昨天午饭花了25元，用现金付的',
   '买衣服花了199.9元，支付宝付的',
@@ -184,106 +209,209 @@ const examples = [
   '工资发了12000',
 ]
 
-async function handleClassify() {
-  const text = classifyInput.value.trim()
+const parsing = ref(false)
+const confirming = ref(false)
+const draft = ref(null)
+
+const accounts = ref([])
+const categories = ref([])
+const records = ref([])
+const total = ref(0)
+const current = ref(1)
+const pageSize = ref(5)
+const listLoading = ref(false)
+
+const draftOptions = computed(() => {
+  const type = draft.value ? draft.value.type : 2
+  return categories.value.filter((c) => c.type === type)
+})
+
+function retry(row) {
+  draft.value = null
+  inputText.value = row.requestText
+  description.value?.focus()
+  description.value?.$el.scrollIntoView({ block: 'center' })
+}
+
+function fillExample(ex) {
+  inputText.value = ex
+}
+
+function classifyRecord(row) {
+  let parsed = null
+  try {
+    parsed = JSON.parse(row.parseResult)
+  } catch {
+    // Retain the source text for older records without a readable draft.
+  }
+  const isLegacy = !row.billId && row.status === 1 && parsed?.confidence != null && parsed.type == null
+  return { ...row, parsed, isLegacy }
+}
+
+function parseResultText(row) {
+  const p = row.parsed
+  if (row.status === 2) return p?.hint || '请修改描述后重试'
+  if (!p) return '—'
+  const amount = p.amount ? '¥' + formatMoney(p.amount) : '金额待补充'
+  const direction = row.isLegacy ? '' : p.type === 1 ? '收入' : '支出'
+  return [direction, amount, p.accountName, p.categoryName, p.billTime].filter(Boolean).join(' · ')
+}
+
+function openDraft(parsed, recordId) {
+  draft.value = {
+    type: parsed.type,
+    amount: parsed.amount == null ? undefined : Number(parsed.amount),
+    billTime: parsed.billTime?.slice(0, 10),
+    accountId: parsed.accountId,
+    categoryId: parsed.categoryId,
+    remark: parsed.remark || '',
+    recordId,
+  }
+}
+
+async function resumeDraft(row) {
+  try {
+    const parsed = row.parsed
+    if (!parsed) return
+    inputText.value = row.requestText
+    openDraft(parsed, row.id)
+    await nextTick()
+    document.querySelector('.draft-card')?.scrollIntoView({ block: 'nearest' })
+  } catch {
+    ElMessage.warning('此记录没有可编辑的草稿')
+  }
+}
+
+async function handleParse() {
+  if (parsing.value || confirming.value) return
+  const text = inputText.value.trim()
   if (!text) {
-    ElMessage.warning('请先输入一句话')
+    ElMessage.warning('请输入要记账的描述')
     return
   }
-  if (classifyLoading.value) return
-  classifyLoading.value = true
+  parsing.value = true
+  draft.value = null
   try {
-    classifyResult.value = await classifyText({ text })
-    loadLogs(1)
+    const res = await parseText({ text })
+    filter.value = res?.parsed ? 'draft' : 'failed'
+    if (res?.parsed) openDraft(res.parsed, res.recordId)
+    else ElMessage.warning(res?.hint || '请提供一笔明确的金额和收支描述')
   } catch (e) {
     // 错误提示已由拦截器统一弹出
   } finally {
-    classifyLoading.value = false
+    parsing.value = false
+    current.value = 1
+    loadRecords()
   }
 }
 
-// 识别记录（分页）
-const logs = ref([])
-const logTotal = ref(0)
-const logPage = ref(1)
-const logLoading = ref(false)
-const pageSize = 10
-
-async function loadLogs(page = logPage.value) {
-  logLoading.value = true
+async function handleConfirm() {
+  if (!draft.value || confirming.value) return
+  const { type, amount, billTime, accountId, categoryId, remark, recordId } = draft.value
+  if (!(amount > 0) || !billTime || !accounts.value.some((a) => a.id === accountId) || !draftOptions.value.some((c) => c.id === categoryId)) {
+    ElMessage.warning('请补全金额、日期、可用账户和分类')
+    return
+  }
+  confirming.value = true
   try {
-    const res = await getClassifyLogs({ pageNum: page, pageSize })
-    logPage.value = page
-    logs.value = res?.records ?? []
-    logTotal.value = Number(res?.total ?? 0)
+    const confirmedData = { type, amount, billTime, accountId, categoryId, remark: remark || null }
+    await confirmAiRecord(recordId, { confirmedData })
+    ElMessage.success('账单已入账')
+    draft.value = null
+    inputText.value = ''
+    filter.value = 'posted'
+    handlePageChange(1)
   } catch (e) {
     // 错误提示已由拦截器统一弹出
   } finally {
-    logLoading.value = false
+    confirming.value = false
   }
 }
 
-function handleLogPage(page) {
-  loadLogs(page)
-}
-
-// 月度总结
-const summaryMonthVal = ref(localMonth())
-const summaryLoading = ref(false)
-const summaryData = ref(null)
-
-async function loadSummary() {
-  if (!summaryMonthVal.value || summaryLoading.value) return
-  summaryLoading.value = true
+let requestId = 0
+async function loadRecords() {
+  const id = ++requestId
+  listLoading.value = true
   try {
-    summaryData.value = await summaryMonth({ month: summaryMonthVal.value })
-  } catch (e) {
-    // 错误提示已由拦截器统一弹出
+    const res = await getAiRecords({ current: current.value, size: pageSize.value, filter: filter.value })
+    if (id !== requestId) return
+    records.value = res.records.map(classifyRecord)
+    total.value = res.total
+  } catch {
+    // 请求层会显示网络或业务错误。
   } finally {
-    summaryLoading.value = false
+    if (id === requestId) listLoading.value = false
   }
 }
 
-// 工具函数
-function parseLog(row) {
-  if (!row) return null
-  if (typeof row.parseResult === 'string') {
-    try {
-      return JSON.parse(row.parseResult)
-    } catch {
-      return null
-    }
-  }
-  return row.parseResult
+function handlePageChange(page) {
+  current.value = page
+  loadRecords()
 }
 
-function confidenceText(value) {
-  return value != null ? Math.round(Number(value) * 100) + '%' : '—'
+function handleSizeChange(size) {
+  pageSize.value = size
+  handlePageChange(1)
+}
+
+async function loadBaseData() {
+  const [accountList, categoryList] = await Promise.all([
+    getAccounts(),
+    getCategories(),
+  ])
+  const details = await Promise.all(accountList.map((a) => a.status === undefined ? getAccountDetail(a.id).catch(() => a) : a))
+  accounts.value = details.filter((a) => a.status !== 0)
+  categories.value = categoryList
 }
 
 onMounted(() => {
-  loadLogs(1)
+  loadBaseData().catch(() => {})
+  loadRecords()
 })
 </script>
 
 <style scoped>
+.history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .ai-page {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.tab-inner {
-  padding: 4px 2px 2px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.toolbar {
+.ai-title {
   display: flex;
   align-items: center;
   gap: 12px;
+  margin-bottom: 16px;
+}
+
+.ai-title-icon {
+  display: grid;
+  place-items: center;
+  width: 45px;
+  height: 45px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--primary);
+  font-size: 23px;
+}
+
+.ai-title-main {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.ai-title-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 .ai-input {
@@ -292,6 +420,7 @@ onMounted(() => {
 }
 
 .ai-examples {
+  margin-top: 12px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -313,61 +442,40 @@ onMounted(() => {
 }
 
 .example-tag:hover { background: var(--accent-hover); }
+.ai-composer { background: linear-gradient(155deg, var(--accent-soft), var(--surface) 75%); }
+.draft-card {
+  border-color: var(--control-line);
+}
 
-.report {
+.draft-header {
   display: flex;
-  flex-direction: column;
-  gap: 18px;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 600;
 }
 
-.report-section h4 {
-  margin: 0 0 8px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--ink);
+.draft-form {
+  margin-top: 8px;
 }
 
-.report-text {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.8;
+.draft-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.parse-result {
+  font-size: 13px;
   color: var(--text);
-  white-space: pre-line;
-}
-
-.report-list {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 14px;
-  line-height: 1.9;
-  color: var(--text);
-}
-
-.report-list.warn { color: var(--danger, #e88080); }
-
-.classify-result {
-  margin-top: 4px;
-}
-
-.summary-text {
-  font-size: 15px;
-  line-height: 2;
-  color: var(--text);
-  white-space: pre-line;
-  border-left: 3px solid var(--primary);
-  padding: 4px 0 4px 14px;
-  background: var(--accent-soft);
-  border-radius: 0 8px 8px 0;
-  padding-right: 14px;
 }
 
 .pagination {
+  margin-top: 16px;
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 8px;
   justify-content: flex-end;
 }
-
-@media (max-width: 550px) {
-  .ai-input { flex-wrap: wrap; }
-  .toolbar { flex-wrap: wrap; }
-}
+@media (max-width: 550px) { .ai-input { flex-wrap: wrap; } }
 </style>

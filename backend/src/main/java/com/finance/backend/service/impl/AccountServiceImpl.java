@@ -5,146 +5,130 @@ import com.finance.backend.common.BusinessException;
 import com.finance.backend.common.ResultCode;
 import com.finance.backend.dto.AccountRequest;
 import com.finance.backend.entity.Account;
-import com.finance.backend.entity.Bill;
 import com.finance.backend.mapper.AccountMapper;
-import com.finance.backend.mapper.BillMapper;
 import com.finance.backend.service.AccountService;
-import com.finance.backend.vo.AccountVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class AccountServiceImpl implements AccountService {
 
-    private static final BigDecimal DEFAULT_INITIAL_BALANCE = new BigDecimal("0.00");
+    private static final BigDecimal MAX_AMOUNT = new BigDecimal("9999999999.99");
 
     private final AccountMapper accountMapper;
-    private final BillMapper billMapper;
+    private static final int DELETED = 2;
 
     @Override
-    public List<AccountVO> list(Long userId) {
-        return accountMapper.selectList(
-                        Wrappers.<Account>lambdaQuery()
-                                .eq(Account::getUserId, userId)
-                                .eq(Account::getStatus, 1)
-                                .orderByAsc(Account::getType, Account::getId))
-                .stream().map(this::toVO).collect(Collectors.toList());
+    public List<Account> list(Long userId) {
+        return accountMapper.selectList(Wrappers.<Account>lambdaQuery()
+                .eq(Account::getUserId, userId)
+                .ne(Account::getStatus, DELETED)
+                .orderByAsc(Account::getId));
     }
 
     @Override
-    public AccountVO getById(Long userId, Long id) {
-        return toVO(requireOwnAccount(userId, id));
+    public Account getById(Long userId, Long id) {
+        return requireAccount(userId, id);
     }
 
     @Override
-    public AccountVO create(Long userId, AccountRequest request) {
-        if (!StringUtils.hasText(request.getName())) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "账户名称不能为空");
-        }
-        if (request.getType() == null || request.getType() < 1 || request.getType() > 5) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "账户类型必须为1-5");
-        }
-        BigDecimal initial = request.getInitialBalance() == null
-                ? DEFAULT_INITIAL_BALANCE : request.getInitialBalance();
-        if (initial.signum() < 0) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "初始余额不能为负数");
-        }
-        Long count = accountMapper.selectCount(
-                Wrappers.<Account>lambdaQuery()
-                        .eq(Account::getUserId, userId)
-                        .eq(Account::getName, request.getName().trim())
-                        .eq(Account::getStatus, 1));
-        if (count != null && count > 0) {
-            throw new BusinessException(ResultCode.CONFLICT, "已存在同名账户");
-        }
+    @Transactional(rollbackFor = Exception.class)
+    public Account create(Long userId, AccountRequest request) {
+        String name = normalizeName(request.getName());
+        validateType(request.getType());
+        BigDecimal initialBalance = request.getInitialBalance() == null ? BigDecimal.ZERO : request.getInitialBalance();
+        validateAmount(initialBalance, true);
 
         Account account = new Account();
         account.setUserId(userId);
-        account.setName(request.getName().trim());
+        account.setName(name);
         account.setType(request.getType());
-        account.setInitialBalance(initial);
-        account.setBalance(initial);
-        account.setCurrency(StringUtils.hasText(request.getCurrency()) ? request.getCurrency().toUpperCase() : "CNY");
+        account.setInitialBalance(initialBalance);
+        account.setBalance(initialBalance);
+        account.setCurrency(StringUtils.hasText(request.getCurrency()) ? request.getCurrency().trim() : "CNY");
         account.setRemark(request.getRemark());
         account.setStatus(1);
         accountMapper.insert(account);
-        return toVO(account);
+        return account;
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void update(Long userId, Long id, AccountRequest request) {
-        Account account = requireOwnAccount(userId, id);
-        String newName = request.getName() == null ? account.getName() : request.getName().trim();
-        Integer newType = request.getType() == null ? account.getType() : request.getType();
-        if (newType < 1 || newType > 5) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "账户类型必须为1-5");
-        }
-        Long count = accountMapper.selectCount(
-                Wrappers.<Account>lambdaQuery()
-                        .eq(Account::getUserId, userId)
-                        .eq(Account::getName, newName)
-                        .eq(Account::getStatus, 1)
-                        .ne(Account::getId, id));
-        if (count != null && count > 0) {
-            throw new BusinessException(ResultCode.CONFLICT, "已存在同名账户");
-        }
-
+        Account account = requireAccount(userId, id);
         Account update = new Account();
         update.setId(id);
-        update.setName(newName);
-        update.setType(newType);
-        update.setRemark(request.getRemark());
+        if (request.getStatus() != null) {
+            if (request.getStatus() != 0 && request.getStatus() != 1) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "账户状态只能为启用或停用");
+            }
+            update.setStatus(request.getStatus());
+        } else if (Boolean.TRUE.equals(request.getReactivate())) {
+            update.setStatus(1);
+        }
+        if (request.getName() != null) update.setName(normalizeName(request.getName()));
+        if (request.getType() != null) {
+            validateType(request.getType());
+            update.setType(request.getType());
+        }
+        if (request.getRemark() != null) update.setRemark(request.getRemark());
+        if (request.getCurrency() != null && StringUtils.hasText(request.getCurrency())) {
+            update.setCurrency(request.getCurrency().trim());
+        }
+        if (request.getInitialBalance() != null) {
+            validateAmount(request.getInitialBalance(), true);
+            update.setInitialBalance(request.getInitialBalance());
+            BigDecimal balance = account.getBalance().subtract(account.getInitialBalance()).add(request.getInitialBalance());
+            update.setBalance(BalanceRules.checked(balance));
+        }
         accountMapper.updateById(update);
     }
 
     @Override
-    public String delete(Long userId, Long id) {
-        Account account = requireOwnAccount(userId, id);
-        boolean hasBill = billMapper.selectCount(
-                Wrappers.<Bill>lambdaQuery()
-                        .eq(Bill::getUserId, userId)
-                        .and(w -> w.eq(Bill::getAccountId, id).or().eq(Bill::getTransferAccountId, id))) > 0;
-        boolean hasBalance = account.getBalance().compareTo(BigDecimal.ZERO) != 0;
-        if (hasBill || hasBalance) {
-            Account update = new Account();
-            update.setId(id);
-            update.setStatus(0);
-            accountMapper.updateById(update);
-            return hasBill
-                    ? "该账户已有账单记录，已改为停用状态"
-                    : "该账户仍有余额，已改为停用状态";
-        }
-        accountMapper.deleteById(id);
-        return "success";
+    @Transactional(rollbackFor = Exception.class)
+    public Integer delete(Long userId, Long id) {
+        Account account = requireAccount(userId, id);
+        // 保留原账户供历史账单和转账冲正使用。
+        Account removed = new Account();
+        removed.setId(account.getId());
+        removed.setStatus(DELETED);
+        accountMapper.updateById(removed);
+        return 1;
     }
 
-    private Account requireOwnAccount(Long userId, Long id) {
-        Account account = accountMapper.selectById(id);
-        if (account == null || account.getStatus() == null || account.getStatus() != 1) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "账户不存在或已停用");
-        }
-        if (!account.getUserId().equals(userId)) {
-            throw new BusinessException(ResultCode.FORBIDDEN, "无权操作该账户");
-        }
+    private Account requireAccount(Long userId, Long id) {
+        Account account = accountMapper.selectOne(Wrappers.<Account>lambdaQuery()
+                .eq(Account::getId, id)
+                .eq(Account::getUserId, userId)
+                .ne(Account::getStatus, DELETED)
+                .last("FOR UPDATE"));
+        if (account == null) throw new BusinessException(ResultCode.NOT_FOUND, "账户不存在");
         return account;
     }
 
-    private AccountVO toVO(Account account) {
-        AccountVO vo = new AccountVO();
-        vo.setId(account.getId());
-        vo.setName(account.getName());
-        vo.setType(account.getType());
-        vo.setInitialBalance(account.getInitialBalance());
-        vo.setBalance(account.getBalance());
-        vo.setCurrency(account.getCurrency());
-        vo.setRemark(account.getRemark());
-        vo.setStatus(account.getStatus());
-        return vo;
+    private String normalizeName(String name) {
+        if (!StringUtils.hasText(name) || name.trim().length() > 20) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "账户名称不能为空且不能超过20字符");
+        }
+        return name.trim();
+    }
+
+    private void validateType(Integer type) {
+        if (type == null || type < 1 || type > 5) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "账户类型必须为1至5");
+        }
+    }
+
+    private void validateAmount(BigDecimal amount, boolean allowZero) {
+        if (amount == null || amount.scale() > 2 || amount.compareTo(MAX_AMOUNT) > 0
+                || (allowZero ? amount.signum() < 0 : amount.signum() <= 0)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "余额必须在0至9999999999.99之间且最多两位小数");
+        }
     }
 }

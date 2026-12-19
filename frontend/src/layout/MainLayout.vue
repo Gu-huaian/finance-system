@@ -72,13 +72,13 @@ const groups = [
   { name: '账本', items: [
     { path: '/dashboard', title: '财务总览', icon: Grid },
     { path: '/bills', title: '账单明细', icon: Tickets },
+    { path: '/ai', title: 'AI 智能记账', icon: MagicStick },
   ] },
   { name: '财务管理', items: [
     { path: '/accounts', title: '账户管理', icon: Wallet },
     { path: '/categories', title: '分类管理', icon: CollectionTag },
     { path: '/budgets', title: '预算管理', icon: Money },
     { path: '/statistics', title: '统计分析', icon: DataAnalysis },
-    { path: '/ai', title: 'AI 智能助手', icon: MagicStick },
   ] },
 ]
 

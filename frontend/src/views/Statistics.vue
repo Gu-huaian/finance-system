@@ -83,7 +83,7 @@ import { useRoute } from 'vue-router'
 import FinanceChart from '../components/FinanceChart.vue'
 import ChartModePicker from '../components/ChartModePicker.vue'
 import PageHeading from '../components/PageHeading.vue'
-import { getStatisticsSummary, getStatisticsTrend } from '../api/statistics'
+import { getStatisticsCategory, getStatisticsSummary, getStatisticsTrend } from '../api/statistics'
 import { categoryModes, categoryOption, categoryRankLimit, chartPalette, trendModes, trendOption } from '../utils/charts'
 import { formatMoney, localMonth } from '../utils/finance'
 
@@ -117,7 +117,7 @@ async function loadSummary() {
   monthLoading.value = true
   try {
     const result = await getStatisticsSummary({ month: month.value })
-    if (id === latestSummary) summary.value = mapSummary(result)
+    if (id === latestSummary) summary.value = result
   } catch {
     if (id === latestSummary) summary.value = null
   } finally {
@@ -129,19 +129,8 @@ async function loadTrend() {
   const id = ++latestTrend
   trendLoading.value = true
   try {
-    // 后端按年返回 12 个月（含补齐的零值月份），前端切片展示所选「近 N 个月」
-    const result = await getStatisticsTrend({ year: Number(month.value.slice(0, 4)) })
-    const rows = result?.monthlyStats ?? []
-    const sliced = rows.slice(-trendMonths.value)
-    if (id === latestTrend) {
-      trend.value = sliced.length
-        ? {
-            months: sliced.map((item) => item.month),
-            income: sliced.map((item) => Number(item.income ?? 0)),
-            expense: sliced.map((item) => Number(item.expense ?? 0)),
-          }
-        : null
-    }
+    const result = await getStatisticsTrend({ months: trendMonths.value })
+    if (id === latestTrend) trend.value = result
   } catch {
     if (id === latestTrend) trend.value = null
   } finally {
@@ -153,9 +142,8 @@ async function loadCategories() {
   const id = ++latestCategory
   categoryLoading.value = true
   try {
-    // 后端分类占比来自月度统计 categoryStats（仅支出），收入分类暂无独立统计
-    const monthly = await getStatisticsSummary({ month: month.value })
-    if (id === latestCategory) categories.value = mapCategoryStats(monthly, categoryType.value)
+    const result = await getStatisticsCategory({ month: month.value, type: categoryType.value })
+    if (id === latestCategory) categories.value = result
   } catch {
     if (id === latestCategory) categories.value = []
   } finally {
@@ -163,33 +151,15 @@ async function loadCategories() {
   }
 }
 
-function mapSummary(vo) {
-  if (!vo) return null
-  return {
-    income: Number(vo.totalIncome ?? 0),
-    expense: Number(vo.totalExpense ?? 0),
-    balance: Number(vo.balance ?? 0),
-  }
-}
-
-function mapCategoryStats(vo, type) {
-  const stats = type === 2 ? vo?.categoryStats ?? [] : []
-  const total = Number(vo?.totalExpense ?? 0)
-  return stats.map((item, index) => ({
-    categoryId: index,
-    categoryName: item.name,
-    amount: Number(item.amount ?? 0),
-    percent: total > 0 ? Number(item.amount) / total : 0,
-  }))
-}
-
 function loadMonth() {
   loadSummary()
   loadCategories()
-  loadTrend()
 }
 
-onMounted(loadMonth)
+onMounted(() => {
+  loadMonth()
+  loadTrend()
+})
 </script>
 
 <style scoped>

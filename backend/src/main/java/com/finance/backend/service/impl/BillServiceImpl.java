@@ -1,5 +1,8 @@
 package com.finance.backend.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.finance.backend.common.BusinessException;
 import com.finance.backend.common.ResultCode;
@@ -18,308 +21,328 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.io.Writer;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class BillServiceImpl implements BillService {
 
-    private static final int TYPE_INCOME = 1;
-    private static final int TYPE_EXPENSE = 2;
-    private static final int TYPE_TRANSFER = 3;
-
-    private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    private static final long SYSTEM_USER_ID = 0L;
+    private static final BigDecimal MAX_AMOUNT = new BigDecimal("9999999999.99");
+    private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+            .withResolverStyle(java.time.format.ResolverStyle.STRICT);
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ISO_LOCAL_DATE;
 
     private final BillMapper billMapper;
     private final AccountMapper accountMapper;
     private final CategoryMapper categoryMapper;
 
     @Override
-    public PageVO<BillVO> page(Long userId, Integer current, Integer size, Integer type,
-                               Long accountId, Long categoryId, String startTime,
-                               String endTime, String keyword) {
-        if (type != null && type != TYPE_INCOME && type != TYPE_EXPENSE && type != TYPE_TRANSFER) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "账单类型只能为1(收入)、2(支出)或3(转账)");
-        }
-        int pageNum = current == null || current < 1 ? 1 : current;
-        int pageSize = size == null || size < 1 ? 10 : Math.min(size, 50);
-
-        LocalDateTime start = startTime == null || startTime.isBlank() ? null : parseStart(startTime);
-        LocalDateTime end = endTime == null || endTime.isBlank() ? null : parseEnd(endTime);
-        if (start != null && end != null && start.isAfter(end)) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "开始时间不能晚于结束时间");
-        }
-
-        var wrapper = Wrappers.<Bill>lambdaQuery()
-                .eq(Bill::getUserId, userId)
-                .eq(type != null, Bill::getType, type)
-                .eq(accountId != null, Bill::getAccountId, accountId)
-                .eq(categoryId != null, Bill::getCategoryId, categoryId)
-                .ge(start != null, Bill::getBillTime, start)
-                .le(end != null, Bill::getBillTime, end)
-                .like(StringUtils.hasText(keyword), Bill::getRemark, keyword)
-                .orderByDesc(Bill::getBillTime, Bill::getId);
-
-        Long total = billMapper.selectCount(wrapper);
-        List<Bill> bills = billMapper.selectList(wrapper.last("LIMIT " + (pageNum - 1) * pageSize + ", " + pageSize));
-        List<BillVO> records = buildVOs(userId, bills);
-        return new PageVO<>(total, records);
+    public PageVO<BillVO> list(Long userId, Map<String, String> filters, int current, int size) {
+        int page = Math.max(current, 1);
+        int pageSize = Math.min(Math.max(size, 1), 50);
+        LambdaQueryWrapper<Bill> query = filteredQuery(userId, filters).orderByDesc(Bill::getBillTime).orderByDesc(Bill::getId);
+        IPage<Bill> result = billMapper.selectPage(new Page<>(page, pageSize), query);
+        return new PageVO<>(result.getTotal(), toVOs(result.getRecords()));
     }
 
     @Override
     public BillVO getById(Long userId, Long id) {
-        return toVO(userId, requireOwnBill(userId, id));
+        return toVO(requireBill(userId, id));
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public BillVO create(Long userId, BillRequest request) {
-        Bill bill = new Bill();
+        Bill bill = normalizeRequest(userId, request, null);
+        Map<Long, Account> accounts = lockAccounts(userId, bill.getAccountId(), bill.getTransferAccountId());
+        validateAccountsAndBalance(bill, null, accounts);
         bill.setUserId(userId);
-        fillBillFields(bill, request);
-        validateRequest(userId, bill);
-
+        bill.setStatus(1);
         billMapper.insert(bill);
-
-        applyBalance(userId, bill, 1);
-        return toVO(userId, bill);
+        recalculateBalances(userId, accounts.keySet());
+        return toVO(bill);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void update(Long userId, Long id, BillRequest request) {
-        Bill old = requireOwnBill(userId, id);
-        if (request.getType() != null && request.getType() != TYPE_INCOME
-                && request.getType() != TYPE_EXPENSE && request.getType() != TYPE_TRANSFER) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "账单类型只能为1(收入)、2(支出)或3(转账)");
-        }
-        if (request.getAmount() != null && request.getAmount().signum() <= 0) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "金额必须大于0");
-        }
-
-        // 构造合并后的新账单
-        Bill merged = new Bill();
-        merged.setType(request.getType() == null ? old.getType() : request.getType());
-        merged.setAccountId(request.getAccountId() == null ? old.getAccountId() : request.getAccountId());
-        merged.setTransferAccountId(request.getTransferAccountId() == null ? old.getTransferAccountId() : request.getTransferAccountId());
-        merged.setCategoryId(request.getCategoryId() == null ? old.getCategoryId() : request.getCategoryId());
-        merged.setAmount(request.getAmount() == null ? old.getAmount() : request.getAmount());
-        merged.setBillTime(request.getBillTime() == null ? old.getBillTime() : parseDateTime(request.getBillTime()));
-        merged.setRemark(request.getRemark() == null ? old.getRemark() : request.getRemark());
-        merged.setUserId(userId);
-        validateRequest(userId, merged);
-
-        // 旧账单冲正，新账单生效
-        applyBalance(userId, old, -1);
-        applyBalance(userId, merged, 1);
-
-        Bill update = new Bill();
-        update.setId(id);
-        update.setType(merged.getType());
-        update.setAccountId(merged.getAccountId());
-        update.setTransferAccountId(merged.getTransferAccountId());
-        update.setCategoryId(merged.getCategoryId());
-        update.setAmount(merged.getAmount());
-        update.setBillTime(merged.getBillTime());
-        update.setRemark(merged.getRemark());
-        billMapper.updateById(update);
+        Bill previous = requireBill(userId, id);
+        Bill bill = normalizeRequest(userId, request, previous);
+        Map<Long, Account> accounts = lockAccounts(userId, previous.getAccountId(), previous.getTransferAccountId(),
+                bill.getAccountId(), bill.getTransferAccountId());
+        validateAccountsAndBalance(bill, previous, accounts);
+        bill.setId(id);
+        bill.setUserId(userId);
+        bill.setStatus(previous.getStatus());
+        bill.setCreatedAt(previous.getCreatedAt());
+        billMapper.updateById(bill);
+        recalculateBalances(userId, accounts.keySet());
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long userId, Long id) {
-        Bill bill = requireOwnBill(userId, id);
-        applyBalance(userId, bill, -1);
+        Bill bill = requireBill(userId, id);
+        Map<Long, Account> accounts = lockAccounts(userId, bill.getAccountId(), bill.getTransferAccountId());
         billMapper.deleteById(id);
+        recalculateBalances(userId, accounts.keySet());
     }
 
     @Override
-    public void export(Long userId, Integer type, Long accountId, Long categoryId,
-                       String startTime, String endTime, String keyword, Writer writer) {
-        LocalDateTime start = startTime == null || startTime.isBlank() ? null : parseStart(startTime);
-        LocalDateTime end = endTime == null || endTime.isBlank() ? null : parseEnd(endTime);
-        var wrapper = Wrappers.<Bill>lambdaQuery()
-                .eq(Bill::getUserId, userId)
-                .eq(type != null, Bill::getType, type)
-                .eq(accountId != null, Bill::getAccountId, accountId)
-                .eq(categoryId != null, Bill::getCategoryId, categoryId)
-                .ge(start != null, Bill::getBillTime, start)
-                .le(end != null, Bill::getBillTime, end)
-                .like(StringUtils.hasText(keyword), Bill::getRemark, keyword)
-                .orderByDesc(Bill::getBillTime, Bill::getId);
-        List<BillVO> vos = buildVOs(userId, billMapper.selectList(wrapper));
-
-        try {
-            StringBuilder sb = new StringBuilder("\uFEFF");
-            sb.append("流水号,类型,账户,转入账户,分类,金额,记账时间,备注\n");
-            for (BillVO vo : vos) {
-                sb.append(vo.getId()).append(',')
-                  .append(typeText(vo.getType())).append(',')
-                  .append(csv(vo.getAccountName())).append(',')
-                  .append(csv(vo.getTransferAccountName())).append(',')
-                  .append(csv(vo.getCategoryName())).append(',')
-                  .append(vo.getAmount()).append(',')
-                  .append(vo.getBillTime() == null ? "" : vo.getBillTime().format(DATE_TIME)).append(',')
-                  .append(csv(vo.getRemark())).append('\n');
-            }
-            writer.write(sb.toString());
-            writer.flush();
-        } catch (Exception e) {
-            throw new BusinessException(ResultCode.SERVER_ERROR, "导出失败");
+    public byte[] export(Long userId, Map<String, String> filters) {
+        List<Bill> bills = billMapper.selectList(filteredQuery(userId, filters)
+                .orderByDesc(Bill::getBillTime).orderByDesc(Bill::getId));
+        List<BillVO> records = toVOs(bills);
+        List<String[]> rows = new ArrayList<>();
+        rows.add(new String[]{"时间", "类型", "分类", "账户", "金额", "备注"});
+        Map<Integer, String> types = Map.of(1, "收入", 2, "支出", 3, "转账");
+        for (BillVO bill : records) {
+            String accountName = bill.getType() == 3
+                    ? bill.getAccountName() + " → " + bill.getTransferAccountName()
+                    : bill.getAccountName();
+            rows.add(new String[]{bill.getBillTime().format(DATE_TIME), types.get(bill.getType()),
+                    bill.getCategoryName(), accountName, bill.getAmount().toPlainString(), bill.getRemark()});
         }
+        StringBuilder csv = new StringBuilder("\uFEFF");
+        for (String[] row : rows) {
+            for (int i = 0; i < row.length; i++) {
+                if (i > 0) csv.append(',');
+                csv.append(csvCell(row[i]));
+            }
+            csv.append("\r\n");
+        }
+        return csv.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    // ==================== 私有方法 ====================
-
-    private void validateRequest(Long userId, Bill request) {
-        Integer type = request.getType();
-        if (type == null || (type != TYPE_INCOME && type != TYPE_EXPENSE && type != TYPE_TRANSFER)) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "账单类型只能为1(收入)、2(支出)或3(转账)");
+    private LambdaQueryWrapper<Bill> filteredQuery(Long userId, Map<String, String> filters) {
+        Map<String, String> query = filters == null ? Map.of() : filters;
+        LambdaQueryWrapper<Bill> wrapper = Wrappers.<Bill>lambdaQuery().eq(Bill::getUserId, userId);
+        addLongFilter(wrapper, query.get("accountId"), "accountId");
+        addLongFilter(wrapper, query.get("categoryId"), "categoryId");
+        String type = query.get("type");
+        if (StringUtils.hasText(type)) {
+            int value = parseInteger(type, "账单类型");
+            if (value < 1 || value > 3) throw new BusinessException(ResultCode.BAD_REQUEST, "账单类型只能为1、2或3");
+            wrapper.eq(Bill::getType, value);
         }
-        if (request.getAmount() == null || request.getAmount().signum() <= 0
-                || request.getAmount().scale() > 2) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "金额必须大于0且最多两位小数");
+        String accountId = query.get("accountId");
+        if (StringUtils.hasText(accountId)) {
+            long value = parseLong(accountId, "账户");
+            wrapper.and(nested -> nested.eq(Bill::getAccountId, value).or().eq(Bill::getTransferAccountId, value));
         }
-        Account account = requireAccount(userId, request.getAccountId());
+        String categoryId = query.get("categoryId");
+        if (StringUtils.hasText(categoryId)) wrapper.eq(Bill::getCategoryId, parseLong(categoryId, "分类"));
+        String startTime = query.get("startTime");
+        if (StringUtils.hasText(startTime)) {
+            try {
+                wrapper.ge(Bill::getBillTime, LocalDate.parse(startTime, DATE).atStartOfDay());
+            } catch (DateTimeParseException e) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "开始日期格式必须为yyyy-MM-dd");
+            }
+        }
+        String endTime = query.get("endTime");
+        if (StringUtils.hasText(endTime)) {
+            try {
+                wrapper.lt(Bill::getBillTime, LocalDate.parse(endTime, DATE).plusDays(1).atStartOfDay());
+            } catch (DateTimeParseException e) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "结束日期格式必须为yyyy-MM-dd");
+            }
+        }
+        if (StringUtils.hasText(query.get("keyword"))) wrapper.like(Bill::getRemark, query.get("keyword").trim());
+        return wrapper;
+    }
 
-        if (type == TYPE_TRANSFER) {
-            if (request.getTransferAccountId() == null) {
-                throw new BusinessException(ResultCode.BAD_REQUEST, "转账必须指定转入账户");
-            }
-            if (request.getTransferAccountId().equals(request.getAccountId())) {
-                throw new BusinessException(ResultCode.BAD_REQUEST, "转账账户不能与转出账户相同");
-            }
-            requireAccount(userId, request.getTransferAccountId());
+    private void addLongFilter(LambdaQueryWrapper<Bill> wrapper, String value, String label) {
+        if (StringUtils.hasText(value)) parseLong(value, label);
+    }
+
+    private Bill normalizeRequest(Long userId, BillRequest request, Bill previous) {
+        if (request == null) throw new BusinessException(ResultCode.BAD_REQUEST, "请求体不能为空");
+        Integer type = request.getType() == null && previous != null ? previous.getType() : request.getType();
+        Long accountId = request.getAccountId() == null && previous != null ? previous.getAccountId() : request.getAccountId();
+        Long transferAccountId = request.getTransferAccountId() == null && previous != null
+                ? previous.getTransferAccountId() : request.getTransferAccountId();
+        Long categoryId = request.getCategoryId() == null && previous != null
+                ? previous.getCategoryId() : request.getCategoryId();
+        BigDecimal amount = request.getAmount() == null && previous != null ? previous.getAmount() : request.getAmount();
+        String time = request.getBillTime() == null && previous != null ? null : request.getBillTime();
+        String remark = request.getRemark() == null && previous != null ? previous.getRemark() : request.getRemark();
+
+        if (type == null || type < 1 || type > 3) throw new BusinessException(ResultCode.BAD_REQUEST, "请选择有效的账单类型");
+        if (accountId == null) throw new BusinessException(ResultCode.BAD_REQUEST, "请选择记账账户");
+        if (amount == null || amount.signum() <= 0) throw new BusinessException(ResultCode.BAD_REQUEST, "金额必须大于0");
+        if (amount.scale() > 2) throw new BusinessException(ResultCode.BAD_REQUEST, "金额必须大于0且最多两位小数");
+        if (amount.compareTo(MAX_AMOUNT) > 0) throw new BusinessException(ResultCode.BAD_REQUEST, "金额超出允许范围");
+        if (remark != null && remark.length() > 255) throw new BusinessException(ResultCode.BAD_REQUEST, "备注不能超过255字符");
+
+        if (type == 3) {
+            if (transferAccountId == null) throw new BusinessException(ResultCode.BAD_REQUEST, "请选择转入账户");
+            if (Objects.equals(accountId, transferAccountId)) throw new BusinessException(ResultCode.BAD_REQUEST, "转入账户和转出账户不能相同");
+            categoryId = null;
         } else {
-            if (request.getCategoryId() == null) {
-                throw new BusinessException(ResultCode.BAD_REQUEST, "收入/支出必须指定分类");
-            }
-            requireCategory(userId, request.getCategoryId(), type);
+            if (categoryId == null) throw new BusinessException(ResultCode.BAD_REQUEST, "请选择账单分类");
+            Category category = categoryMapper.selectOne(Wrappers.<Category>lambdaQuery()
+                    .eq(Category::getId, categoryId)
+                    .eq(Category::getStatus, 1)
+                    .eq(Category::getType, type)
+                    .and(query -> query.eq(Category::getUserId, userId).or().eq(Category::getUserId, SYSTEM_USER_ID)));
+            if (category == null) throw new BusinessException(ResultCode.BAD_REQUEST, "分类类型与账单类型不匹配");
+            transferAccountId = null;
         }
-    }
 
-    private void fillBillFields(Bill bill, BillRequest request) {
-        bill.setType(request.getType());
-        bill.setAccountId(request.getAccountId());
-        bill.setTransferAccountId(request.getTransferAccountId());
-        bill.setCategoryId(request.getCategoryId());
-        bill.setAmount(request.getAmount());
-        bill.setBillTime(request.getBillTime() == null || request.getBillTime().isBlank()
-                ? LocalDateTime.now() : parseDateTime(request.getBillTime()));
-        bill.setRemark(request.getRemark());
-        bill.setStatus(1);
-    }
-
-    /**
-     * 余额联动：delta=1 生效，delta=-1 冲正。
-     * 收入：账户余额 +amount；支出：账户余额 -amount；转账：转出 -amount，转入 +amount。
-     */
-    private void applyBalance(Long userId, Bill bill, int delta) {
-        BigDecimal amount = bill.getAmount();
-        Integer type = bill.getType();
-        if (type == TYPE_TRANSFER) {
-            Account from = requireAccount(userId, bill.getAccountId());
-            Account to = requireAccount(userId, bill.getTransferAccountId());
-            // 转出账户减 amount，转入账户加 amount；delta=-1 时反向冲正
-            changeBalance(from, amount.multiply(new BigDecimal(delta)).negate());
-            changeBalance(to, amount.multiply(new BigDecimal(delta)));
-        } else if (type == TYPE_INCOME) {
-            Account account = requireAccount(userId, bill.getAccountId());
-            changeBalance(account, amount.multiply(new BigDecimal(delta)));
-        } else if (type == TYPE_EXPENSE) {
-            Account account = requireAccount(userId, bill.getAccountId());
-            changeBalance(account, amount.multiply(new BigDecimal(delta)).negate());
-        }
-    }
-
-    private void changeBalance(Account account, BigDecimal delta) {
-        BigDecimal balance = account.getBalance() == null ? BigDecimal.ZERO : account.getBalance();
-        Account update = new Account();
-        update.setId(account.getId());
-        update.setBalance(balance.add(delta).setScale(2, java.math.RoundingMode.HALF_UP));
-        accountMapper.updateById(update);
-    }
-
-    private Account requireAccount(Long userId, Long accountId) {
-        Account account = accountMapper.selectById(accountId);
-        if (account == null || account.getStatus() == null || account.getStatus() != 1) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "账户不存在或已停用");
-        }
-        if (!account.getUserId().equals(userId)) {
-            throw new BusinessException(ResultCode.FORBIDDEN, "无权使用该账户");
-        }
-        return account;
-    }
-
-    private Category requireCategory(Long userId, Long categoryId, Integer type) {
-        Category category = categoryMapper.selectById(categoryId);
-        if (category == null || category.getStatus() == null || category.getStatus() != 1) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分类不存在或已停用");
-        }
-        if (!category.getType().equals(type)) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "分类类型与账单类型不匹配");
-        }
-        if (!category.getUserId().equals(userId) && category.getUserId() != 0L) {
-            throw new BusinessException(ResultCode.FORBIDDEN, "无权使用该分类");
-        }
-        return category;
-    }
-
-    private Bill requireOwnBill(Long userId, Long id) {
-        Bill bill = billMapper.selectById(id);
-        if (bill == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "账单不存在或已删除");
-        }
-        if (!bill.getUserId().equals(userId)) {
-            throw new BusinessException(ResultCode.FORBIDDEN, "无权操作该账单");
-        }
+        Bill bill = new Bill();
+        bill.setType(type);
+        bill.setAccountId(accountId);
+        bill.setTransferAccountId(transferAccountId);
+        bill.setCategoryId(categoryId);
+        bill.setAmount(amount);
+        bill.setBillTime(time == null && previous != null ? previous.getBillTime() : parseBillTime(time));
+        bill.setRemark(remark);
         return bill;
     }
 
-    private List<BillVO> buildVOs(Long userId, List<Bill> bills) {
-        Map<Long, String> accountNames = new HashMap<>();
-        Map<Long, String> categoryNames = new HashMap<>();
-        Set<Long> accountIds = bills.stream()
-                .flatMap(b -> java.util.stream.Stream.of(b.getAccountId(), b.getTransferAccountId()))
-                .filter(java.util.Objects::nonNull)
-                .collect(Collectors.toSet());
-        Set<Long> categoryIds = bills.stream().map(Bill::getCategoryId)
-                .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
-        if (!accountIds.isEmpty()) {
-            accountMapper.selectList(Wrappers.<Account>lambdaQuery().in(Account::getId, accountIds))
-                    .forEach(a -> accountNames.put(a.getId(), a.getName()));
+    private LocalDateTime parseBillTime(String value) {
+        if (!StringUtils.hasText(value)) return LocalDateTime.now();
+        try {
+            if (value.length() == 10) return LocalDate.parse(value, DATE).atStartOfDay();
+            return LocalDateTime.parse(value, DATE_TIME);
+        } catch (DateTimeParseException e) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "时间格式必须为yyyy-MM-dd HH:mm:ss或yyyy-MM-dd");
         }
-        if (!categoryIds.isEmpty()) {
-            categoryMapper.selectList(Wrappers.<Category>lambdaQuery().in(Category::getId, categoryIds))
-                    .forEach(c -> categoryNames.put(c.getId(), c.getName()));
-        }
-        return bills.stream().map(b -> {
-            BillVO vo = toVO(userId, b);
-            vo.setAccountName(accountNames.get(b.getAccountId()));
-            vo.setTransferAccountName(b.getTransferAccountId() == null ? null : accountNames.get(b.getTransferAccountId()));
-            vo.setCategoryName(b.getCategoryId() == null ? null : categoryNames.get(b.getCategoryId()));
-            return vo;
-        }).collect(Collectors.toList());
     }
 
-    private BillVO toVO(Long userId, Bill bill) {
+    private Map<Long, Account> lockAccounts(Long userId, Long... ids) {
+        Set<Long> uniqueIds = new TreeSet<>(Comparator.naturalOrder());
+        for (Long id : ids) if (id != null) uniqueIds.add(id);
+        Map<Long, Account> locked = new LinkedHashMap<>();
+        for (Long id : uniqueIds) {
+            Account account = accountMapper.selectOne(Wrappers.<Account>lambdaQuery()
+                    .eq(Account::getId, id).eq(Account::getUserId, userId).last("FOR UPDATE"));
+            if (account == null) throw new BusinessException(ResultCode.FORBIDDEN, "无权使用该账户");
+            locked.put(id, account);
+        }
+        return locked;
+    }
+
+    private void validateAccountsAndBalance(Bill bill, Bill previous, Map<Long, Account> accounts) {
+        Account source = accounts.get(bill.getAccountId());
+        if (source == null) throw new BusinessException(ResultCode.FORBIDDEN, "无权使用该账户");
+        boolean sourceWasUsed = previous != null && Objects.equals(previous.getAccountId(), source.getId());
+        if (source.getStatus() == null || source.getStatus() != 1 && !sourceWasUsed) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "请选择启用中的记账账户");
+        }
+        if (bill.getType() == 3) {
+            Account target = accounts.get(bill.getTransferAccountId());
+            boolean targetWasUsed = target != null && previous != null
+                    && Objects.equals(previous.getTransferAccountId(), target.getId());
+            if (target == null || target.getStatus() == null || target.getStatus() != 1 && !targetWasUsed) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "请选择启用中的转入账户");
+            }
+        }
+        if (bill.getType() == 2 || bill.getType() == 3) {
+            BigDecimal available = source.getBalance();
+            if (previous != null) available = available.add(reversalDelta(previous, source.getId()));
+            if (available.compareTo(bill.getAmount()) < 0) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "账户余额不足");
+            }
+        }
+    }
+
+    private BigDecimal reversalDelta(Bill bill, Long accountId) {
+        BigDecimal amount = bill.getAmount();
+        if (bill.getType() == 1 && Objects.equals(bill.getAccountId(), accountId)) return amount.negate();
+        if (bill.getType() == 2 && Objects.equals(bill.getAccountId(), accountId)) return amount;
+        if (bill.getType() == 3 && Objects.equals(bill.getAccountId(), accountId)) return amount;
+        if (bill.getType() == 3 && Objects.equals(bill.getTransferAccountId(), accountId)) return amount.negate();
+        return BigDecimal.ZERO;
+    }
+
+    private void recalculateBalances(Long userId, Collection<Long> accountIds) {
+        if (accountIds.isEmpty()) return;
+        List<Account> accounts = accountMapper.selectList(Wrappers.<Account>lambdaQuery()
+                .eq(Account::getUserId, userId).in(Account::getId, accountIds));
+        List<Bill> bills = billMapper.selectList(Wrappers.<Bill>lambdaQuery().eq(Bill::getUserId, userId));
+        Map<Long, BigDecimal> balances = accounts.stream().collect(Collectors.toMap(Account::getId,
+                account -> account.getInitialBalance() == null ? BigDecimal.ZERO : account.getInitialBalance()));
+        for (Bill bill : bills) {
+            BigDecimal amount = bill.getAmount();
+            if (bill.getType() == 1 && balances.containsKey(bill.getAccountId())) {
+                balances.compute(bill.getAccountId(), (id, balance) -> balance.add(amount));
+            } else if (bill.getType() == 2 && balances.containsKey(bill.getAccountId())) {
+                balances.compute(bill.getAccountId(), (id, balance) -> balance.subtract(amount));
+            } else if (bill.getType() == 3) {
+                if (balances.containsKey(bill.getAccountId())) {
+                    balances.compute(bill.getAccountId(), (id, balance) -> balance.subtract(amount));
+                }
+                if (balances.containsKey(bill.getTransferAccountId())) {
+                    balances.compute(bill.getTransferAccountId(), (id, balance) -> balance.add(amount));
+                }
+            }
+        }
+        for (Account account : accounts) {
+            Account update = new Account();
+            update.setId(account.getId());
+            update.setBalance(BalanceRules.checked(balances.get(account.getId())));
+            accountMapper.updateById(update);
+        }
+    }
+
+    private Bill requireBill(Long userId, Long id) {
+        Bill bill = billMapper.selectOne(Wrappers.<Bill>lambdaQuery()
+                .eq(Bill::getId, id).eq(Bill::getUserId, userId));
+        if (bill == null) throw new BusinessException(ResultCode.NOT_FOUND, "账单不存在");
+        return bill;
+    }
+
+    private List<BillVO> toVOs(List<Bill> bills) {
+        if (bills.isEmpty()) return List.of();
+        Set<Long> accountIds = new TreeSet<>();
+        Set<Long> categoryIds = new TreeSet<>();
+        for (Bill bill : bills) {
+            accountIds.add(bill.getAccountId());
+            if (bill.getTransferAccountId() != null) accountIds.add(bill.getTransferAccountId());
+            if (bill.getCategoryId() != null) categoryIds.add(bill.getCategoryId());
+        }
+        Map<Long, Account> accounts = accountMapper.selectBatchIds(accountIds).stream()
+                .collect(Collectors.toMap(Account::getId, Function.identity()));
+        Map<Long, Category> categories = categoryIds.isEmpty() ? Map.of()
+                : categoryMapper.selectBatchIds(categoryIds).stream().collect(Collectors.toMap(Category::getId, Function.identity()));
+        return bills.stream().map(bill -> toVO(bill, accounts, categories)).toList();
+    }
+
+    private BillVO toVO(Bill bill) {
+        return toVOs(List.of(bill)).get(0);
+    }
+
+    private BillVO toVO(Bill bill, Map<Long, Account> accounts, Map<Long, Category> categories) {
         BillVO vo = new BillVO();
         vo.setId(bill.getId());
         vo.setUserId(bill.getUserId());
         vo.setAccountId(bill.getAccountId());
+        vo.setAccountName(accounts.get(bill.getAccountId()) == null ? null : accounts.get(bill.getAccountId()).getName());
         vo.setTransferAccountId(bill.getTransferAccountId());
+        vo.setTransferAccountName(bill.getTransferAccountId() == null || accounts.get(bill.getTransferAccountId()) == null
+                ? null : accounts.get(bill.getTransferAccountId()).getName());
         vo.setCategoryId(bill.getCategoryId());
+        vo.setCategoryName(bill.getCategoryId() == null || categories.get(bill.getCategoryId()) == null
+                ? null : categories.get(bill.getCategoryId()).getName());
         vo.setType(bill.getType());
         vo.setAmount(bill.getAmount());
         vo.setBillTime(bill.getBillTime());
@@ -329,49 +352,25 @@ public class BillServiceImpl implements BillService {
         return vo;
     }
 
-    private LocalDateTime parseDateTime(String value) {
+    private int parseInteger(String value, String label) {
         try {
-            return LocalDateTime.parse(value, DATE_TIME);
-        } catch (Exception e) {
-            try {
-                return LocalDate.parse(value, DATE).atStartOfDay();
-            } catch (Exception ex) {
-                throw new BusinessException(ResultCode.BAD_REQUEST, "时间格式必须为 yyyy-MM-dd HH:mm:ss 或 yyyy-MM-dd");
-            }
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, label + "参数格式错误");
         }
     }
 
-    private LocalDateTime parseStart(String value) {
-        return parseDateTime(value);
+    private long parseLong(String value, String label) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, label + "参数格式错误");
+        }
     }
 
-    private LocalDateTime parseEnd(String value) {
-        LocalDateTime end = parseDateTime(value);
-        if (value.length() == 10) {
-            return end.plusDays(1).minusNanos(1);
-        }
-        return end;
-    }
-
-    private String typeText(Integer type) {
-        if (type == null) {
-            return "";
-        }
-        return switch (type) {
-            case TYPE_INCOME -> "收入";
-            case TYPE_EXPENSE -> "支出";
-            case TYPE_TRANSFER -> "转账";
-            default -> "";
-        };
-    }
-
-    private String csv(String value) {
-        if (value == null) {
-            return "";
-        }
-        if (value.contains(",") || value.contains("\"") || value.contains("\n")) {
-            return "\"" + value.replace("\"", "\"\"") + "\"";
-        }
-        return value;
+    private String csvCell(String value) {
+        String text = value == null ? "" : value;
+        if (text.matches("^[\\s]*[=+@-].*")) text = "'" + text;
+        return "\"" + text.replace("\"", "\"\"") + "\"";
     }
 }

@@ -1,20 +1,21 @@
 server:
-  port: 8080
+  port: 8083
+  address: 127.0.0.1
 
 spring:
   application:
     name: backend
   datasource:
-    url: jdbc:mysql://localhost:3306/finance_db?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
-    username: root
-    password: "123456"
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/finance_db?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
     driver-class-name: com.mysql.cj.jdbc.Driver
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: GMT+8
 
 jwt:
-  secret: ${JWT_SECRET:finance-system-backend-jwt-secret-key-2026-must-be-32-bytes-minimum}
+  secret: ${JWT_SECRET:${random.uuid}}
   # 令牌有效期（秒），默认 7 天
   expire-seconds: ${JWT_EXPIRE_SECONDS:604800}
 

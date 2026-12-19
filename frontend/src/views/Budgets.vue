@@ -30,6 +30,7 @@
           </span>
           <span class="budget-actions">
             <el-button link type="primary" @click="openDialog(totalBudget)">编辑</el-button>
+            <el-button link type="danger" @click="handleDelete(totalBudget)">删除</el-button>
           </span>
         </div>
         <el-progress
@@ -83,17 +84,18 @@
             />
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="110" align="center">
+        <el-table-column label="状态" min-width="142" align="center">
           <template #default="{ row }">
             <el-tag v-if="row.status === 0" type="info">已停用</el-tag>
-            <el-tag v-else-if="row.isOverBudget" type="danger">已超支</el-tag>
+            <el-tag v-else-if="row.isOverBudget" type="danger">超支 ¥{{ formatMoney(row.used - row.amount) }}</el-tag>
             <el-tag v-else-if="row.warned" type="warning">接近预算</el-tag>
             <el-tag v-else type="success">正常</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100" align="center">
+        <el-table-column label="操作" width="140" align="center">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
+            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -151,14 +153,23 @@
             style="width: 100%"
           />
         </el-form-item>
-        <el-form-item label="提醒阈值" prop="threshold">
+        <el-form-item label="提醒阈值" prop="warnThreshold">
           <el-slider
-            v-model="form.threshold"
+            v-model="form.warnThreshold"
             :min="1"
             :max="100"
             show-input
           />
           <div class="threshold-hint">达到该百分比时提醒（默认 80%）</div>
+        </el-form-item>
+        <el-form-item v-if="form.id" label="启用状态" prop="status">
+          <el-switch
+            v-model="form.status"
+            :active-value="1"
+            :inactive-value="0"
+            active-text="启用"
+            inactive-text="停用"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -174,13 +185,16 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import PageHeading from '../components/PageHeading.vue'
 import { formatMoney, localMonth } from '../utils/finance'
 import {
   getBudgets,
-  setBudget,
+  getBudgetDetail,
+  addBudget,
+  updateBudget,
+  deleteBudget,
   getBudgetProgress,
 } from '../api/budgets'
 import { getCategories } from '../api/categories'
@@ -189,49 +203,27 @@ const loading = ref(false)
 const selected = useRoute().query.month
 const month = ref(typeof selected === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(selected) ? selected : localMonth())
 const budgets = ref([])
-const progressSummary = ref(null)
+const progressList = ref([])
 const allCategories = ref([])
 
 const expenseCategories = computed(() =>
   allCategories.value.filter((c) => c.type === 2)
 )
 
-// 总预算卡片：预算金额取列表记录，使用情况取进度汇总
 const totalBudget = computed(() => {
   const item = budgets.value.find((b) => b.budgetType === 1)
-  if (!item) return null
-  const used = Number(progressSummary.value?.usedAmount ?? 0)
-  const percent = Number(progressSummary.value?.totalPercent ?? 0)
-    || (Number(item.amount) > 0 ? Math.round((used / Number(item.amount)) * 100) : 0)
-  return {
-    ...item,
-    used,
-    progress: percent,
-    isOverBudget: progressSummary.value?.alertLevel === 'OVER',
-    warned: progressSummary.value?.alertLevel === 'WARN',
-    status: 1,
-  }
+  return item ? withProgress(item) : null
 })
-
-// 分类预算行：预算金额取列表记录，已用/进度/预警取进度汇总 categories[]
 const categoryBudgets = computed(() =>
   budgets.value
     .filter((b) => b.budgetType === 2)
-    .map((budget) => {
-      const progress = progressSummary.value?.categories?.find((item) => item.categoryId === budget.categoryId)
-      const used = Number(progress?.used ?? 0)
-      const percent = Number(progress?.percent ?? 0)
-        || (Number(budget.amount) > 0 ? Math.round((used / Number(budget.amount)) * 100) : 0)
-      return {
-        ...budget,
-        used,
-        progress: percent,
-        isOverBudget: progress?.alertLevel === 'OVER',
-        warned: progress?.alertLevel === 'WARN',
-        status: 1,
-      }
-    })
+    .map(withProgress)
 )
+
+function withProgress(budget) {
+  const progress = progressList.value.find((item) => item.budgetId === budget.id)
+  return { used: 0, progress: 0, ...budget, ...progress }
+}
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -242,7 +234,8 @@ const form = reactive({
   budgetType: 1,
   categoryId: null,
   amount: null,
-  threshold: 80,
+  warnThreshold: 80,
+  status: 1,
 })
 
 const rules = {
@@ -253,7 +246,7 @@ const rules = {
 }
 
 function displayProgress(row) {
-  return Math.round(Number(row.progress)) + '%'
+  return Number(row.progress) + '%'
 }
 
 function progressStatus(row) {
@@ -277,7 +270,7 @@ async function loadData() {
       getCategories(),
     ])
     budgets.value = budgetList
-    progressSummary.value = progress
+    progressList.value = progress
     allCategories.value = categoryList
   } catch {
     // 请求层会显示网络或业务错误。
@@ -293,14 +286,16 @@ function handleMonthChange() {
 async function openDialog(row) {
   await loadCategories().catch(() => {})
   if (row) {
-    // 后端无单条详情接口，列表记录已含编辑所需全部字段
+    const detail =
+      (await getBudgetDetail(row.budgetId || row.id).catch(() => null)) || row
     Object.assign(form, {
-      id: row.id,
-      month: row.month,
-      budgetType: row.budgetType,
-      categoryId: row.categoryId,
-      amount: Number(row.amount) ?? null,
-      threshold: Number(row.threshold ?? 80),
+      id: detail.id,
+      month: detail.month,
+      budgetType: detail.budgetType,
+      categoryId: detail.categoryId,
+      amount: Number(detail.amount),
+      warnThreshold: detail.warnThreshold ?? 80,
+      status: detail.status ?? 1,
     })
   } else {
     Object.assign(form, {
@@ -309,7 +304,8 @@ async function openDialog(row) {
       budgetType: 1,
       categoryId: null,
       amount: null,
-      threshold: 80,
+      warnThreshold: 80,
+      status: 1,
     })
   }
   dialogVisible.value = true
@@ -325,14 +321,24 @@ async function handleSubmit() {
   submitting.value = true
   try {
     const payload = {
-      month: form.month,
+      budgetType: form.budgetType,
       categoryId: form.budgetType === 2 ? form.categoryId : null,
       amount: form.amount,
-      threshold: form.threshold,
+      month: form.month,
+      warnThreshold: form.warnThreshold,
     }
-    await setBudget(payload)
-    month.value = form.month
-    ElMessage.success(form.id ? '修改成功' : '新增成功')
+    if (form.id) {
+      await updateBudget(form.id, {
+        amount: form.amount,
+        warnThreshold: form.warnThreshold,
+        status: form.status,
+      })
+      ElMessage.success('修改成功')
+    } else {
+      await addBudget(payload)
+      month.value = form.month
+      ElMessage.success('新增成功')
+    }
     dialogVisible.value = false
     loadData()
   } catch (e) {
@@ -340,6 +346,28 @@ async function handleSubmit() {
   } finally {
     submitting.value = false
   }
+}
+
+function handleDelete(row) {
+  ElMessageBox.confirm(
+    `确定删除「${categoryName(row)}」预算吗？`,
+    '删除确认',
+    {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    }
+  )
+    .then(async () => {
+      try {
+        await deleteBudget(row.budgetId || row.id)
+        ElMessage.success('删除成功')
+        loadData()
+      } catch (e) {
+        // 错误提示已由拦截器统一弹出
+      }
+    })
+    .catch(() => {})
 }
 
 onMounted(loadData)

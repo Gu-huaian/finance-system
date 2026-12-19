@@ -10,4 +10,5 @@ public class AuthVO {
     private String nickname;
     private String avatar;
     private String token;
+    private String role;
 }
